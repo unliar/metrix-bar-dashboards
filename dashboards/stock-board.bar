@@ -1,4 +1,4 @@
-<bar protocol-version="0" id="stock-board" version="1.6.3" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.6.4" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
   </permissions>
@@ -16,7 +16,7 @@
 
 一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。
 自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。
-日 K 叠加 MA5 / MA10 / MA30 / MA47 与布林带（20 日，±2σ，中轨即 MA20）。原生 candlestick 不支持叠加 series，这里用 Canvas 自绘。
+日 K 默认显示最近半年，叠加 MA5 / MA10 / MA30 / MA47 与布林带（20 日，±2σ，中轨即 MA20）；均线用完整历史计算，左侧不会断头。原生 candlestick 不支持叠加 series，这里用 Canvas 自绘。
 列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「▼新低」；日 K 数据缓存 10 分钟。
 
 两个阈值互不影响：
@@ -954,17 +954,35 @@
       if (amt) extra.push(cell("成交额", amt >= 1e8 ? num(amt / 1e8, 2) + "亿" : num(amt / 1e4, 2) + "万"));
       if (extra.length) children.push({ type: "Row", props: { gap: 14, padding: [0, 6, 4, 6] }, children: extra });
 
-      // 日 K
+      // 日 K（只显示最近半年，但均线仍用完整历史计算，避免左侧断头）
       const bars = daily;
       if (bars.length > 1) {
-        const count = Math.min(5, bars.length);
-        const dates = Array.from({ length: count }, (_, i) => bars[Math.round(i * (bars.length - 1) / (count - 1))].t.slice(5, 10));
-        const overlay = buildOverlays(bars);
+        const cutoff = new Date();
+        cutoff.setMonth(cutoff.getMonth() - 6);
+        const cutoffKey = dateLabel(cutoff);
+        let start = -1;
+        for (let i = 0; i < bars.length; i++) {
+          if (bars[i].t >= cutoffKey) { start = i; break; }
+        }
+        // 历史不足半年就全画；只留一根也没意义
+        if (start < 0 || bars.length - start < 2) start = 0;
+        const view = bars.slice(start);
+
+        const full = buildOverlays(bars);
+        const overlay = {
+          legend: full.legend,
+          series: full.series
+            .map(s => ({ ...s, points: s.points.filter(p => p.x >= start).map(p => ({ ...p, x: p.x - start })) }))
+            .filter(s => s.points.length > 1),
+        };
+        const kept = new Set(overlay.series.map(s => s.name));
+        overlay.legend = overlay.legend.filter(l => kept.has(l.name));
+
         // 蜡烛和叠加线共用一个 yDomain，否则两张图的比例不同，线会跑出蜡烛范围
         let lo = Infinity, hi = -Infinity;
-        for (let i = 0; i < bars.length; i++) {
-          if (bars[i].l < lo) lo = bars[i].l;
-          if (bars[i].h > hi) hi = bars[i].h;
+        for (let i = 0; i < view.length; i++) {
+          if (view[i].l < lo) lo = view[i].l;
+          if (view[i].h > hi) hi = view[i].h;
         }
         for (let i = 0; i < overlay.series.length; i++) {
           const pts = overlay.series[i].points;
@@ -975,9 +993,11 @@
         }
         const pad = (hi - lo) * 0.04 || 1;
         const yDomain = [lo - pad, hi + pad];
-        const xDomain = [-0.5, bars.length - 0.5];
+        const xDomain = [-0.5, view.length - 0.5];
 
-        children.push(klineSection("daily-chart", "日 K", dates, bars, overlay, yDomain, dec));
+        const count = Math.min(5, view.length);
+        const dates = Array.from({ length: count }, (_, i) => view[Math.round(i * (view.length - 1) / (count - 1))].t.slice(5, 10));
+        children.push(klineSection("daily-chart", "日 K", dates, view, overlay, yDomain, dec));
       }
 
       if (Object.keys(chartErrors).length) children.push(caption(Object.values(chartErrors).join(" · "), "chart-status", "warning"));
