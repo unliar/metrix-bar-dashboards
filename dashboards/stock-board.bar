@@ -1,4 +1,4 @@
-<bar protocol-version="0" id="stock-board" version="1.4.0" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.4.1" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
   </permissions>
@@ -602,13 +602,16 @@
       });
 
       if (pts.length > 1) {
-        const start = pts[0].x;
-        const end = pts[pts.length - 1].x;
-        const times = Array.from({ length: 5 }, (_, i) => clockLabel(new Date(start + (end - start) * i / 4)));
-        children.push(chartSection("intraday-chart", "分时", [...new Set(times)], {
+        // 分时按交易分钟等距排布（category 轴），不用真实时间轴：
+        // 否则午休（A 股 11:30-13:00）这类休市区间会在图上占位置，被折线拉出一条平线。
+        // 刻度取实际点的时刻，避免出现 12:15 这种不存在的标签。
+        const ticks = [0, 0.25, 0.5, 0.75, 1]
+          .map(f => pts[Math.round(f * (pts.length - 1))].label)
+          .filter((v, i, arr) => arr.indexOf(v) === i);
+        children.push(chartSection("intraday-chart", "分时", ticks, {
             type: "area",
             height: 103,
-            xKind: "time",
+            xKind: "category",
             curve: "monotone",
             strokeWidth: 1.6,
             dots: false,
@@ -619,7 +622,8 @@
             fallColor: DOWN,
             referenceLines: prevClose ? [{ value: prevClose, label: "昨收", color: "textMuted" }] : undefined,
             theme: { colors: [color], riseColor: UP, fallColor: DOWN },
-            series: [{ name: label, color: color, fill: { from: 0.3, to: 0.02 }, points: pts }],
+            series: [{ name: label, color: color, fill: { from: 0.3, to: 0.02 },
+              points: pts.map((p, i) => ({ x: i, y: p.y, label: p.label, valueLabel: p.valueLabel })) }],
         }));
       }
 
