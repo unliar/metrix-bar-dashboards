@@ -1,4 +1,4 @@
-<bar protocol-version="0" id="stock-board" version="1.6.6" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.6.7" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
   </permissions>
@@ -17,7 +17,7 @@
 一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。
 自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。
 日 K 默认显示最近半年，叠加 MA5 / MA10 / MA30 / MA47 与布林带（20 日，±2σ，中轨即 MA20）；均线用完整历史计算，左侧不会断头。原生 candlestick 不支持叠加 series，这里用 Canvas 自绘。
-列表每行右侧有一条当日迷你分时（按涨跌着色），分钟线缓存 60 秒且不阻塞报价。
+列表面板高度随标的数量自动增长（约 11 行内不滚动），每行右侧有一条当日迷你分时（按涨跌着色），分钟线缓存 60 秒且不阻塞报价。
 列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「▼新低」；日 K 数据缓存 10 分钟。
 
 两个阈值互不影响：
@@ -506,6 +506,9 @@
     })();
     return cache.pending;
   }
+
+  // 列表最多铺到约 11 行的高度，再多才开始滚动
+  const MAX_LIST_HEIGHT = 545;
 
   const SPARK_W = 62;
   const SPARK_H = 22;
@@ -1140,7 +1143,9 @@
         // 迷你分时按当日涨跌着色
         const spark = sparkNode(it, rate === null ? FLAT : tone(rate), "spark-" + it.token);
         // 副标题：市场+代码 · 报价状态 · 3日低（跌破前两日最低标「▼新低」，逼近阈值标「⚠」）
-        const subline = [(it.label ? it.label + " " : "") + code, status,
+        // 指数行不再重复「指数」前缀（名称已说明），给 3日低 留出空间
+        const prefix = it.isIndex ? "" : (it.label ? it.label + " " : "");
+        const subline = [prefix + code, status,
           low ? low.text + (low.newLow ? " ▼新低" : near ? " ⚠" : "") : null]
           .filter(Boolean).join(" · ");
 
@@ -1174,7 +1179,10 @@
         });
       }
 
-      children.push({ type: "Scroll", key: "watchlist", props: { maxHeight: 350, fillWidth: true },
+      // 高度按行数自适应，超过 MAX_LIST_HEIGHT 才滚动
+      const rowsHeight = 49 * rows.length - 5;
+      const listHeight = Math.min(rowsHeight, MAX_LIST_HEIGHT);
+      children.push({ type: "Scroll", key: "watchlist", props: { maxHeight: listHeight, fillWidth: true },
         children: [{ type: "Column", props: { gap: 5, fillWidth: true }, children: listRows }] });
       const misses = rows.filter(it => it.miss).length;
       if (err) children.push(caption("批量报价刷新失败 · " + err, "quote-status", "warning"));
@@ -1191,8 +1199,6 @@
         },
       });
 
-      // 初次打开时按行数决定浮窗高度，长列表在上限内滚动。
-      const listHeight = Math.min(350, 49 * rows.length - 5);
       const noticeHeight = (err || misses ? 25 : 0) + (configErrors.length ? 33 : 0);
       return { tray, panel: { type: "Column", props: { preferredWidth: 365,
         preferredHeight: 94 + listHeight + noticeHeight, padding: 12, gap: 7 }, children } };
