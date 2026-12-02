@@ -1,4 +1,4 @@
-<bar protocol-version="0" id="stock-board" version="1.6.8" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.6.9" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
   </permissions>
@@ -17,6 +17,7 @@
 一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。
 自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。
 日 K 默认显示最近半年，叠加 MA5 / MA10 / MA30 / MA47 与布林带（20 日，±2σ，中轨即 MA20）；均线用完整历史计算，左侧不会断头。原生 candlestick 不支持叠加 series，这里用 Canvas 自绘。
+休市自动停轮询：只对正在交易的市场发请求，收盘后补抓一次收盘价，之后静默到下次开盘（手动刷新不受限）。
 分时图按「位价指数」= (现价−当日最低)/(当日最高−当日最低)×100 划分：≥75 为高位区（绿）、≤25 为低位区（红），两条虚线落在 75%/25% 分位。
 列表面板高度随标的数量自动增长（约 11 行内不滚动），每行右侧有一条当日迷你分时（按涨跌着色），分钟线缓存 60 秒且不阻塞报价。
 列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「▼新低」；日 K 数据缓存 10 分钟。
@@ -53,17 +54,17 @@
   // 指数在不同源上可能指向别的品种（实测 DJIA.US 在 gelonghui 是一只 ETF），
   // 所以指数只认钉死的那个 provider，失败就报缺数据，绝不换源串数据。
   const INDEX = {
-    SH: { gw: "000001.SH", provider: "tencent" },
-    SZ: { gw: "399001.SZ", provider: "tencent" },
-    CYB: { gw: "399006.SZ", provider: "tencent" },
-    HS300: { gw: "000300.SH", provider: "tencent" },
-    KC50: { gw: "000688.SH", provider: "tencent" },
-    HSI: { gw: "HSI.HK", provider: "gelonghui" },
-    HSTECH: { gw: "HSTECH.HK", provider: "gelonghui" },
-    DJIA: { gw: "DJI.US", provider: "sina" },
-    NDX: { gw: "NDX.US", provider: "sina" },
-    SPX: { gw: "INX.US", provider: "sina" },
-    IXIC: { gw: "IXIC.US", provider: "sina" },
+    SH: { gw: "000001.SH", provider: "tencent", market: "cn" },
+    SZ: { gw: "399001.SZ", provider: "tencent", market: "cn" },
+    CYB: { gw: "399006.SZ", provider: "tencent", market: "cn" },
+    HS300: { gw: "000300.SH", provider: "tencent", market: "cn" },
+    KC50: { gw: "000688.SH", provider: "tencent", market: "cn" },
+    HSI: { gw: "HSI.HK", provider: "gelonghui", market: "hk" },
+    HSTECH: { gw: "HSTECH.HK", provider: "gelonghui", market: "hk" },
+    DJIA: { gw: "DJI.US", provider: "sina", market: "us" },
+    NDX: { gw: "NDX.US", provider: "sina", market: "us" },
+    SPX: { gw: "INX.US", provider: "sina", market: "us" },
+    IXIC: { gw: "IXIC.US", provider: "sina", market: "us" },
   };
 
   // 网关按 (symbol, interval) 做一致性哈希路由，某些标的会长期落在取不到数的 provider 上
@@ -80,6 +81,8 @@
   let pendingQuotes = null;
   let gwBase = GW_DEFAULT;
   let gwProvider = "";
+  // 收盘后补抓一次收盘价，之后静默到下次开盘
+  let lastPollAt = 0;
 
   const num = (v, d) => {
     if (v === null || v === undefined || v === "" || isNaN(v)) return "—";
@@ -154,13 +157,61 @@
     return parts.join(".") || String(token || "");
   }
 
+  // ---------- 交易时段 ----------
+  // 休市时不再轮询，减少网关压力。周末一律视为休市；法定节假日不做判断
+  // （会在交易时段内多打几次，但不会漏掉收盘价）。
+  function usDaylight(date) {
+    // 美东夏令时：3 月第二个周日 ~ 11 月第一个周日（粗略按本地日期判断）
+    const y = date.getFullYear();
+    const march = new Date(y, 2, 1);
+    const dstStart = new Date(y, 2, 8 + ((7 - march.getDay()) % 7));
+    const nov = new Date(y, 10, 1);
+    const dstEnd = new Date(y, 10, 1 + ((7 - nov.getDay()) % 7));
+    return date >= dstStart && date < dstEnd;
+  }
+
+  function isMarketOpen(market) {
+    const d = new Date();
+    const day = d.getDay();
+    if (day === 0 || day === 6) return false;
+    const m = d.getHours() * 60 + d.getMinutes();
+    if (market === "cn") return (m >= 555 && m < 690) || (m >= 780 && m < 905);  // 09:15-11:30, 13:00-15:05（收盘留 5 分钟抓收盘价）
+    if (market === "hk") return (m >= 570 && m < 720) || (m >= 780 && m < 965);  // 09:30-12:00, 13:00-16:05
+    if (market === "us") {
+      const open = usDaylight(d) ? 21 * 60 + 30 : 22 * 60 + 30;                  // 北京时间的开盘
+      const close = (usDaylight(d) ? 4 * 60 : 5 * 60) + 5;                        // 次日凌晨收盘 + 5 分钟
+      return m >= open || m < close;
+    }
+    return true;
+  }
+
+  // 各市场最近一次收盘时刻（含 5 分钟缓冲），用来判断"收盘后是否已经补过数据"
+  function lastCloseTs(items) {
+    const d = new Date();
+    const base = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const closes = {
+      cn: 15 * 60 + 5,
+      hk: 16 * 60 + 5,
+      us: (usDaylight(d) ? 4 * 60 : 5 * 60) + 5,
+    };
+    let best = 0;
+    for (let i = 0; i < items.length; i++) {
+      const mins = closes[items[i].market];
+      if (mins === undefined) continue;
+      let t = base + mins * 60000;
+      if (t > d.getTime()) t -= 86400000;
+      if (t > best) best = t;
+    }
+    return best;
+  }
+
   // 一个 token 展开成网关代码；指数额外带上固定 provider
   function candidates(token) {
     const t = String(token || "").trim().toUpperCase();
     if (!t) return null;
 
     // 美股代码后缀写法：AAPL.US / BRK.B.US
-    if (/^[A-Z][A-Z0-9]*(\.[A-Z0-9]+)*\.US$/.test(t)) return { token: t, label: "美股", gw: t };
+    if (/^[A-Z][A-Z0-9]*(\.[A-Z0-9]+)*\.US$/.test(t)) return { token: t, label: "美股", gw: t, market: "us" };
 
     // 已经是东财 secid 形式：105.AAPL / 1.601398 / 116.00700
     if (/^\d+\.[A-Z0-9]+$/.test(t)) {
@@ -169,20 +220,20 @@
       const code = t.slice(dot + 1);
       if (market === 1) {
         const idx = /^000\d{3}$/.test(code); // 上证指数系：000001 / 000300 / 000688
-        return { token: t, label: idx ? "指数" : "沪", gw: code + ".SH", isIndex: idx, gwPin: idx ? "tencent" : null };
+        return { token: t, label: idx ? "指数" : "沪", gw: code + ".SH", isIndex: idx, gwPin: idx ? "tencent" : null, market: "cn" };
       }
       if (market === 0) {
         const idx = /^399\d{3}$/.test(code); // 深证指数系：399001 / 399006
         const bj = isBjCode(code);
-        return { token: t, label: idx ? "指数" : bj ? "北" : "深", gw: code + "." + (idx ? "SZ" : bj ? "BJ" : "SZ"), isIndex: idx, gwPin: idx ? "tencent" : null };
+        return { token: t, label: idx ? "指数" : bj ? "北" : "深", gw: code + "." + (idx ? "SZ" : bj ? "BJ" : "SZ"), isIndex: idx, gwPin: idx ? "tencent" : null, market: "cn" };
       }
-      if (market === 116) return { token: t, label: "港股", gw: code + ".HK" };
-      if (market === 105 || market === 106 || market === 107) return { token: t, label: "美股", gw: code + ".US" };
+      if (market === 116) return { token: t, label: "港股", gw: code + ".HK", market: "hk" };
+      if (market === 105 || market === 106 || market === 107) return { token: t, label: "美股", gw: code + ".US", market: "us" };
       if (market === 100 || market === 124) {
         // 100.HSI / 124.HSTECH 这类老写法按指数表翻译，其余按美股指数（sina）处理
         const id = INDEX[code];
-        if (id) return { token: t, label: "指数", gw: id.gw, isIndex: true, gwPin: id.provider };
-        return { token: t, label: "指数", gw: code + ".US", isIndex: true, gwPin: "sina" };
+        if (id) return { token: t, label: "指数", gw: id.gw, isIndex: true, gwPin: id.provider, market: id.market };
+        return { token: t, label: "指数", gw: code + ".US", isIndex: true, gwPin: "sina", market: "us" };
       }
       throw new Error("未知市场号 " + market + "（可用 1/0/116/105/106/107/100/124）");
     }
@@ -192,7 +243,7 @@
       const k = t.slice(4);
       const id = INDEX[k];
       if (!id) throw new Error("未知指数 " + k + "，可用 " + Object.keys(INDEX).join("/"));
-      return { token: t, label: "指数", gw: id.gw, isIndex: true, gwPin: id.provider };
+      return { token: t, label: "指数", gw: id.gw, isIndex: true, gwPin: id.provider, market: id.market };
     }
 
     const dot = t.indexOf(".");
@@ -201,26 +252,26 @@
       const code = t.slice(dot + 1);
       if (pre === "SH") {
         const idx = /^000\d{3}$/.test(code);
-        return { token: t, label: idx ? "指数" : "沪", gw: code + ".SH", isIndex: idx, gwPin: idx ? "tencent" : null };
+        return { token: t, label: idx ? "指数" : "沪", gw: code + ".SH", isIndex: idx, gwPin: idx ? "tencent" : null, market: "cn" };
       }
       if (pre === "SZ") {
         const idx = /^399\d{3}$/.test(code);
-        return { token: t, label: idx ? "指数" : "深", gw: code + ".SZ", isIndex: idx, gwPin: idx ? "tencent" : null };
+        return { token: t, label: idx ? "指数" : "深", gw: code + ".SZ", isIndex: idx, gwPin: idx ? "tencent" : null, market: "cn" };
       }
-      if (pre === "BJ") return { token: t, label: "北", gw: code + ".BJ" };
-      if (pre === "HK") return { token: t, label: "港股", gw: code + ".HK" };
-      if (pre === "US") return { token: t, label: "美股", gw: code + ".US" };
+      if (pre === "BJ") return { token: t, label: "北", gw: code + ".BJ", market: "cn" };
+      if (pre === "HK") return { token: t, label: "港股", gw: code + ".HK", market: "hk" };
+      if (pre === "US") return { token: t, label: "美股", gw: code + ".US", market: "us" };
       throw new Error("未知市场前缀 " + pre + "（可用 US/HK/SH/SZ/BJ/IDX，或直接写市场号）");
     }
 
     // 裸代码：按位数与首位判断（5 开头是沪市 ETF/LOF，别漏）
     if (/^\d{6}$/.test(t)) {
-      if (isBjCode(t)) return { token: t, label: "北", gw: t + ".BJ" };
-      if (/^[569]/.test(t)) return { token: t, label: "沪", gw: t + ".SH" };
-      return { token: t, label: "深", gw: t + ".SZ" };
+      if (isBjCode(t)) return { token: t, label: "北", gw: t + ".BJ", market: "cn" };
+      if (/^[569]/.test(t)) return { token: t, label: "沪", gw: t + ".SH", market: "cn" };
+      return { token: t, label: "深", gw: t + ".SZ", market: "cn" };
     }
-    if (/^\d{5}$/.test(t)) return { token: t, label: "港股", gw: t + ".HK" };
-    if (/^[A-Z][A-Z0-9]*$/.test(t)) return { token: t, label: "美股", gw: t + ".US" };
+    if (/^\d{5}$/.test(t)) return { token: t, label: "港股", gw: t + ".HK", market: "hk" };
+    if (/^[A-Z][A-Z0-9]*$/.test(t)) return { token: t, label: "美股", gw: t + ".US", market: "us" };
 
     throw new Error("无法识别的标的 " + token);
   }
@@ -696,15 +747,28 @@
     const manual = env.reason === "manual";
     const nearRaw = Number(env.inputs.nearPct ?? "1");
     const nearPct = Number.isFinite(nearRaw) ? Math.abs(nearRaw) : 1;
+
+    // 只对正在交易的市场发请求；全部休市时按 CLOSED_POLL_MS 低频兜底
+    const now = Date.now();
+    const open = current.filter(it => isMarketOpen(it.market));
+    let targets;
+    if (open.length) targets = open;
+    else if (manual) targets = current;
+    else if (lastPollAt >= lastCloseTs(current)) targets = [];   // 收盘后已补过，静默到开盘
+    else targets = current;
+
+    if (!targets.length) return;   // 休市：直接用缓存渲染，一个请求都不发
+    lastPollAt = now;
+
     // 三日低与报价并发取，命中缓存时立即返回；通知要等两者都就绪再判断
-    const lowTask = Promise.all(current.map(it => ensureLow3(it, manual).catch(() => null)));
+    const lowTask = Promise.all(targets.map(it => ensureLow3(it, manual).catch(() => null)));
 
     if (current.length === 1) {
       await loadDetail(current[0], manual);
     } else if (pendingQuotes?.items === current) {
       await pendingQuotes.task;
     } else {
-      const task = loadQuotes(current, manual).then(time => {
+      const task = loadQuotes(targets, manual).then(time => {
         if (items !== current) return;
         lastQuote = time;
         err = null;
@@ -720,7 +784,7 @@
     }
 
     await lowTask;
-    if (items === current) checkNearLow(current, nearPct);
+    if (items === current) checkNearLow(targets, nearPct);
   }
 
   const caption = (text, key, color = "textMuted") => ({
