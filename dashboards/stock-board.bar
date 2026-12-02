@@ -1,4 +1,4 @@
-<bar protocol-version="0" id="stock-board" version="1.6.7" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.6.8" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
   </permissions>
@@ -17,6 +17,7 @@
 一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。
 自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。
 日 K 默认显示最近半年，叠加 MA5 / MA10 / MA30 / MA47 与布林带（20 日，±2σ，中轨即 MA20）；均线用完整历史计算，左侧不会断头。原生 candlestick 不支持叠加 series，这里用 Canvas 自绘。
+分时图按「位价指数」= (现价−当日最低)/(当日最高−当日最低)×100 划分：≥75 为高位区（绿）、≤25 为低位区（红），两条虚线落在 75%/25% 分位。
 列表面板高度随标的数量自动增长（约 11 行内不滚动），每行右侧有一条当日迷你分时（按涨跌着色），分钟线缓存 60 秒且不阻塞报价。
 列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「▼新低」；日 K 数据缓存 10 分钟。
 
@@ -528,10 +529,15 @@
       pad + (i / (pts.length - 1)) * (SPARK_W - pad * 2),
       pad + (1 - (p.y - lo) / span) * (SPARK_H - pad * 2),
     ]);
-    return { type: "Canvas", key, props: {
-      width: SPARK_W, height: SPARK_H,
-      commands: [{ op: "path", path, color, width: 1.2 }],
-    } };
+    // 迷你图也标出高位区/低位区（上 25% 绿、下 25% 红）
+    const inRange = hi > lo;
+    const commands = [];
+    if (inRange) {
+      commands.push({ op: "rect", rect: { x: 0, y: 0, width: SPARK_W, height: SPARK_H * 0.25 }, color: "#10b98120" });
+      commands.push({ op: "rect", rect: { x: 0, y: SPARK_H * 0.75, width: SPARK_W, height: SPARK_H * 0.25 }, color: "#ef444420" });
+    }
+    commands.push({ op: "path", path, color, width: 1.2 });
+    return { type: "Canvas", key, props: { width: SPARK_W, height: SPARK_H, commands } };
   }
 
   // ---------- 逼近三日低提醒 ----------
@@ -778,16 +784,6 @@
     };
   }
 
-  function chartSection(key, title, labels, props) {
-    // 原生分类轴会逐个绘制交易日。用独立的稀疏刻度保留日期和悬停详情。
-    return { type: "Column", key, props: { gap: 3, fillWidth: true }, children: [
-      { type: "Text", props: { text: title, fontSize: 11, fontWeight: 650 } },
-      { type: "Chart", key: key + "-chart", props: { ...props, fillWidth: true, axes: { x: false, y: true } } },
-      { type: "Row", key: key + "-labels", props: { padding: [0, 5, 0, 22], justify: "spaceBetween" },
-        children: labels.map(text => ({ type: "Text", props: { text, textColor: "textMuted", fontSize: 10, singleLine: true, tw: "tabular-nums" } })) },
-    ] };
-  }
-
   // ---------- 日 K 自绘 ----------
   // 原生 candlestick 不支持叠加 series，且同面板多图时绘图区会算错；
   // 这里用 Canvas 自己画蜡烛 + 均线 + 布林，保证对齐。
@@ -854,6 +850,96 @@
       ] },
       { type: "Canvas", key: key + "-canvas", props: { width: KL_W, height: KL_H, commands } },
       { type: "Row", key: key + "-labels", props: { padding: [0, 5, 0, KL_LEFT - 12], justify: "spaceBetween" },
+        children: labels.map(text => ({ type: "Text", props: { text, textColor: "textMuted", fontSize: 10, singleLine: true, tw: "tabular-nums" } })) },
+    ] };
+  }
+
+  // ---------- 分时（自绘） ----------
+  // 位价指数 = (现价 − 当日最低) / (当日最高 − 当日最低) × 100
+  // 两条虚线分别落在区间的 75% / 25%：高于上是高位区（绿），低于下是低位区（红）。
+  const IL_W = 337;
+  const IL_H = 104;
+  const IL_LEFT = 40;
+  const IL_RIGHT = 6;
+  const IL_TOP = 8;
+  const IL_BOTTOM = 6;
+
+  function dayRange(values) {
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < values.length; i++) {
+      if (values[i] < lo) lo = values[i];
+      if (values[i] > hi) hi = values[i];
+    }
+    return { lo, hi };
+  }
+
+  // 位价指数：现价在当日区间里的百分位，区间为零时按 50 处理（开盘那一刻）
+  function positionIndex(value, lo, hi) {
+    return hi > lo ? ((value - lo) / (hi - lo)) * 100 : 50;
+  }
+
+  function dashedLine(cmds, x1, x2, y, color, width = 1) {
+    for (let x = x1; x < x2; x += 7) {
+      cmds.push({ op: "line", x, y, x2: Math.min(x + 4, x2), y2: y, color, width });
+    }
+  }
+
+  function intradaySection(key, title, labels, pts, prevClose, dec, color) {
+    const values = pts.map(p => p.y);
+    const { lo, hi } = dayRange(values);
+    const range = hi - lo;
+    const upper = range > 0 ? lo + range * 0.75 : hi;
+    const lower = range > 0 ? lo + range * 0.25 : lo;
+    const last = values[values.length - 1];
+    const level = positionIndex(last, lo, hi);
+
+    // 纵轴范围要包住昨收和两条虚线，否则它们会贴边看不见
+    let yLo = Math.min(lo, prevClose ?? lo);
+    let yHi = Math.max(hi, prevClose ?? hi);
+    const pad = (yHi - yLo) * 0.06 || 1;
+    yLo -= pad;
+    yHi += pad;
+
+    const plotW = IL_W - IL_LEFT - IL_RIGHT;
+    const plotH = IL_H - IL_TOP - IL_BOTTOM;
+    const yOf = v => IL_TOP + ((yHi - v) / (yHi - yLo)) * plotH;
+    const xOf = i => IL_LEFT + (i / (pts.length - 1)) * plotW;
+    const commands = [];
+
+    // 分区带（高位绿 / 低位红）
+    if (range > 0) {
+      commands.push({ op: "rect", rect: { x: IL_LEFT, y: IL_TOP, width: plotW, height: Math.max(0, yOf(upper) - IL_TOP) }, color: "#10b9811f" });
+      commands.push({ op: "rect", rect: { x: IL_LEFT, y: yOf(lower), width: plotW, height: Math.max(0, IL_TOP + plotH - yOf(lower)) }, color: "#ef44441f" });
+    }
+
+    // 网格与 Y 刻度
+    [0.9, 0.5, 0.1].forEach(ratio => {
+      const v = yLo + (yHi - yLo) * ratio;
+      const y = Math.round(yOf(v)) + 0.5;
+      commands.push({ op: "line", x: IL_LEFT, y, x2: IL_W - IL_RIGHT, y2: y, color: "#2b2f36", width: 1 });
+      commands.push({ op: "text", x: 2, y: Math.max(8, Math.min(y + 3.5, IL_H - 2)), text: num(v, dec), color: "#8b8f96", size: 9 });
+    });
+
+    // 虚线：75% / 25% 分位 + 昨收
+    if (range > 0) {
+      dashedLine(commands, IL_LEFT, IL_W - IL_RIGHT, yOf(upper), "#10b98199");
+      dashedLine(commands, IL_LEFT, IL_W - IL_RIGHT, yOf(lower), "#ef444499");
+    }
+    if (prevClose) dashedLine(commands, IL_LEFT, IL_W - IL_RIGHT, yOf(prevClose), "#6b7280");
+
+    // 价格折线
+    commands.push({ op: "path", path: pts.map((p, i) => [i === 0 ? "M" : "L", xOf(i), yOf(p.y)]), color, width: 1.6 });
+
+    const zoneColor = range > 0 ? (level >= 75 ? UP : level <= 25 ? DOWN : "textMuted") : "textMuted";
+    const zoneText = range > 0 ? (level >= 75 ? "高位区" : level <= 25 ? "低位区" : "中位区") : "中位区";
+
+    return { type: "Column", key, props: { gap: 3, fillWidth: true }, children: [
+      { type: "Row", props: { gap: 6, alignItems: "center" }, children: [
+        { type: "Text", props: { text: title, fontSize: 11, fontWeight: 650 } },
+        { type: "Text", key: key + "-level", props: { text: `位价 ${num(level, 1)}  ${zoneText}`, fontSize: 9, textColor: zoneColor } },
+      ] },
+      { type: "Canvas", key: key + "-canvas", props: { width: IL_W, height: IL_H, commands } },
+      { type: "Row", key: key + "-labels", props: { padding: [0, 5, 0, IL_LEFT - 12], justify: "spaceBetween" },
         children: labels.map(text => ({ type: "Text", props: { text, textColor: "textMuted", fontSize: 10, singleLine: true, tw: "tabular-nums" } })) },
     ] };
   }
@@ -961,23 +1047,7 @@
         const ticks = [0, 0.25, 0.5, 0.75, 1]
           .map(f => pts[Math.round(f * (pts.length - 1))].label)
           .filter((v, i, arr) => arr.indexOf(v) === i);
-        children.push(chartSection("intraday-chart", "分时", ticks, {
-            type: "area",
-            height: 103,
-            xKind: "category",
-            curve: "monotone",
-            strokeWidth: 1.6,
-            dots: false,
-            grid: true,
-            gridStyle: "dashed",
-            yTicks: 3,
-            riseColor: UP,
-            fallColor: DOWN,
-            referenceLines: prevClose ? [{ value: prevClose, label: "昨收", color: "textMuted" }] : undefined,
-            theme: { colors: [color], riseColor: UP, fallColor: DOWN },
-            series: [{ name: label, color: color, fill: { from: 0.3, to: 0.02 },
-              points: pts.map((p, i) => ({ x: i, y: p.y, label: p.label, valueLabel: p.valueLabel })) }],
-        }));
+        children.push(intradaySection("intraday-chart", "分时", ticks, pts, prevClose, dec, color));
       }
 
       const cell = (k, v) => ({
