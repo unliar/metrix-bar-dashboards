@@ -1,4 +1,4 @@
-<bar protocol-version="0" id="stock-board" version="1.6.5" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.6.6" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
   </permissions>
@@ -17,6 +17,7 @@
 一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。
 自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。
 日 K 默认显示最近半年，叠加 MA5 / MA10 / MA30 / MA47 与布林带（20 日，±2σ，中轨即 MA20）；均线用完整历史计算，左侧不会断头。原生 candlestick 不支持叠加 series，这里用 Canvas 自绘。
+列表每行右侧有一条当日迷你分时（按涨跌着色），分钟线缓存 60 秒且不阻塞报价。
 列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「▼新低」；日 K 数据缓存 10 分钟。
 
 两个阈值互不影响：
@@ -480,6 +481,56 @@
     };
   }
 
+  // ---------- 列表迷你分时 ----------
+  // 每行一条当日分时折线。分钟线变化慢，缓存 60 秒，
+  // 避免 15 秒一轮的刷新把网关请求翻倍。
+  const SPARK_TTL = 60 * 1000;
+
+  async function ensureSpark(it, force = false) {
+    const cache = it.spark ??= { pts: null, at: 0, pending: null };
+    if (cache.pending) return cache.pending;
+    if (!force && cache.at && Date.now() - cache.at < SPARK_TTL) return cache;
+    cache.pending = (async () => {
+      try {
+        const j = await getJSON(gwURL(GW_TREND, { symbol: it.gw, provider: chartProvider(it) }));
+        const pts = trendFromGateway(j, 2);
+        if (pts.length >= 2) {
+          cache.pts = pts.map((p, i) => ({ x: i, y: p.y }));
+          cache.at = Date.now();
+        }
+      } catch (e) {
+        /* 迷你图取不到就不画，不影响整行 */
+      } finally {
+        cache.pending = null;
+      }
+    })();
+    return cache.pending;
+  }
+
+  const SPARK_W = 62;
+  const SPARK_H = 22;
+
+  function sparkNode(it, color, key) {
+    const pts = it.spark?.pts;
+    if (!pts || pts.length < 2) return null;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      if (pts[i].y < lo) lo = pts[i].y;
+      if (pts[i].y > hi) hi = pts[i].y;
+    }
+    const span = hi - lo || 1;
+    const pad = 2;
+    const path = pts.map((p, i) => [
+      i === 0 ? "M" : "L",
+      pad + (i / (pts.length - 1)) * (SPARK_W - pad * 2),
+      pad + (1 - (p.y - lo) / span) * (SPARK_H - pad * 2),
+    ]);
+    return { type: "Canvas", key, props: {
+      width: SPARK_W, height: SPARK_H,
+      commands: [{ op: "path", path, color, width: 1.2 }],
+    } };
+  }
+
   // ---------- 逼近三日低提醒 ----------
   // 独立的「三日新低预警」：现价距三日低 ≤ 预警值时发系统通知，
   // 与「提醒阈值」（涨跌幅 ‼）互不影响。每个标的每天只提醒一次；
@@ -597,6 +648,9 @@
 
   // 网关没有批量接口，逐标的并发请求；单个失败不影响其它标的
   async function loadQuotes(current, force = false) {
+    // 迷你分时不阻塞报价：先出价格，取到后再触发一次重绘
+    const sparkTask = Promise.all(current.map(it => ensureSpark(it, force).catch(() => null)));
+    sparkTask.then(() => { try { $metrix.invalidate?.(); } catch (e) { /* ignore */ } });
     const results = await Promise.all(current.map(async it => {
       try {
         return { it, quote: await resolveQuote(it) };
@@ -619,6 +673,8 @@
         $metrix.log("行情看板：报价获取失败", r.it.token, r.error);
       }
     }
+    // 最多等 1.2 秒，让大部分迷你图赶上首帧；剩余的在 invalidate 后补上
+    await Promise.race([sparkTask, new Promise(resolve => setTimeout(resolve, 1200))]);
     if (!updated) throw new Error(results.map(r => r.error).filter(Boolean)[0] || "本次刷新未取得报价");
     return receivedAt;
   }
@@ -1081,6 +1137,8 @@
         // 现价距三日低 ≤ 提醒阈值时加 ⚠（与系统通知同一条件，用「三日新低预警」值）
         const gap = has && low ? ((q.price - low.value) / low.value) * 100 : null;
         const near = gap != null && nearPct > 0 && gap <= nearPct;
+        // 迷你分时按当日涨跌着色
+        const spark = sparkNode(it, rate === null ? FLAT : tone(rate), "spark-" + it.token);
         // 副标题：市场+代码 · 报价状态 · 3日低（跌破前两日最低标「▼新低」，逼近阈值标「⚠」）
         const subline = [(it.label ? it.label + " " : "") + code, status,
           low ? low.text + (low.newLow ? " ▼新低" : near ? " ⚠" : "") : null]
@@ -1102,6 +1160,7 @@
               ],
             },
             { type: "Spacer" },
+            ...(spark ? [spark] : []),
             {
               type: "Column",
               props: { gap: 1, alignItems: "end" },
