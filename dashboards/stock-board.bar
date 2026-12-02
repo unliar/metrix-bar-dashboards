@@ -1,4 +1,4 @@
-<bar protocol-version="0" id="stock-board" version="1.6.1" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.6.2" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
   </permissions>
@@ -16,6 +16,7 @@
 
 一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。
 自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。
+日 K 叠加 MA5 / MA10 / MA30 / MA47 与布林带（20 日，±2σ）。原生 candlestick 不支持叠加 series，这里用 Canvas 自绘。
 列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「▼新低」；日 K 数据缓存 10 分钟。
 
 两个阈值互不影响：
@@ -346,6 +347,72 @@
     return bars;
   }
 
+  // ---------- 均线 / 布林 ----------
+
+  const MA_DEFS = [[5, "MA5"], [10, "MA10"], [30, "MA30"], [47, "MA47"]];
+  const MA_COLORS = ["#f59e0b", "#60a5fa", "#8b5cf6", "#ec4899"];
+  const BOLL_COLOR = "#9ca3af";
+
+  // 简单移动平均，返回与输入等长的数组，不足周期处为 null
+  function movingAverage(values, period) {
+    const out = new Array(values.length).fill(null);
+    let sum = 0;
+    for (let i = 0; i < values.length; i++) {
+      sum += values[i];
+      if (i >= period) sum -= values[i - period];
+      if (i >= period - 1) out[i] = sum / period;
+    }
+    return out;
+  }
+
+  // 布林带（20 日，2 倍标准差；用总体标准差，和常见行情软件一致）
+  function bollinger(values, period = 20, k = 2) {
+    const mid = movingAverage(values, period);
+    const upper = new Array(values.length).fill(null);
+    const lower = new Array(values.length).fill(null);
+    for (let i = period - 1; i < values.length; i++) {
+      const m = mid[i];
+      let acc = 0;
+      for (let j = i - period + 1; j <= i; j++) acc += (values[j] - m) * (values[j] - m);
+      const sd = Math.sqrt(acc / period);
+      upper[i] = m + k * sd;
+      lower[i] = m - k * sd;
+    }
+    return { mid, upper, lower };
+  }
+
+  function toPoints(values) {
+    const pts = [];
+    for (let i = 0; i < values.length; i++) {
+      if (values[i] !== null) pts.push({ x: i, y: values[i] });
+    }
+    return pts;
+  }
+
+  // 日 K 的叠加线：4 条均线 + 布林上下轨
+  function buildOverlays(bars) {
+    const closes = bars.map(b => b.c);
+    const series = [];
+    const legend = [];
+    for (let i = 0; i < MA_DEFS.length; i++) {
+      const [period, name] = MA_DEFS[i];
+      const pts = toPoints(movingAverage(closes, period));
+      if (pts.length > 1) {
+        series.push({ name, color: MA_COLORS[i], points: pts });
+        legend.push({ name, color: MA_COLORS[i] });
+      }
+    }
+    const boll = bollinger(closes, 20, 2);
+    [["BOLL上", boll.upper, true], ["BOLL下", boll.lower, true]].forEach(([name, values, dashed]) => {
+      const pts = toPoints(values);
+      if (pts.length > 1) {
+        series.push({ name, color: BOLL_COLOR, dashed, points: pts });
+        legend.push({ name, color: BOLL_COLOR });
+      }
+    });
+    return { series, legend };
+  }
+
   // ---------- 刷新 ----------
 
   function chartProvider(it) {
@@ -648,8 +715,78 @@
     // 原生分类轴会逐个绘制交易日。用独立的稀疏刻度保留日期和悬停详情。
     return { type: "Column", key, props: { gap: 3, fillWidth: true }, children: [
       { type: "Text", props: { text: title, fontSize: 11, fontWeight: 650 } },
-      { type: "Chart", props: { ...props, fillWidth: true, axes: { x: false, y: true } } },
+      { type: "Chart", key: key + "-chart", props: { ...props, fillWidth: true, axes: { x: false, y: true } } },
       { type: "Row", key: key + "-labels", props: { padding: [0, 5, 0, 22], justify: "spaceBetween" },
+        children: labels.map(text => ({ type: "Text", props: { text, textColor: "textMuted", fontSize: 10, singleLine: true, tw: "tabular-nums" } })) },
+    ] };
+  }
+
+  // ---------- 日 K 自绘 ----------
+  // 原生 candlestick 不支持叠加 series，且同面板多图时绘图区会算错；
+  // 这里用 Canvas 自己画蜡烛 + 均线 + 布林，保证对齐。
+  const KL_W = 337;   // 详情面板内容宽度（365 - padding 14 * 2）
+  const KL_H = 122;
+  const KL_LEFT = 40;
+  const KL_RIGHT = 6;
+  const KL_TOP = 8;
+  const KL_BOTTOM = 6;
+
+  function klineSection(key, title, labels, bars, overlay, yDomain, dec) {
+    const lo = yDomain[0];
+    const hi = yDomain[1];
+    const n = bars.length;
+    const plotW = KL_W - KL_LEFT - KL_RIGHT;
+    const plotH = KL_H - KL_TOP - KL_BOTTOM;
+    const step = plotW / n;
+    const yOf = v => KL_TOP + ((hi - v) / (hi - lo)) * plotH;
+    const xOf = i => KL_LEFT + (i + 0.5) * step;
+    const commands = [];
+
+    // 网格与 Y 刻度
+    const gridColor = "#2b2f36";
+    const axisColor = "#8b8f96";
+    // 刻度放在 8% / 50% / 92% 处，避免贴边被裁
+    [0.92, 0.5, 0.08].forEach(ratio => {
+      const v = lo + (hi - lo) * ratio;
+      const y = Math.round(yOf(v)) + 0.5;
+      commands.push({ op: "line", x: KL_LEFT, y, x2: KL_W - KL_RIGHT, y2: y, color: gridColor, width: 1 });
+      // 上下两端的刻度向内收，避免被画布裁掉
+      const ty = Math.max(8, Math.min(y + 3.5, KL_H - 2));
+      commands.push({ op: "text", x: 2, y: ty, text: num(v, dec), color: axisColor, size: 9 });
+    });
+
+    // 蜡烛
+    const bodyW = Math.max(1, Math.min(9, step * 0.62));
+    for (let i = 0; i < n; i++) {
+      const b = bars[i];
+      const color = b.c >= b.o ? UP : DOWN;
+      const x = xOf(i);
+      commands.push({ op: "line", x, y: yOf(b.h), x2: x, y2: yOf(b.l), color, width: 1 });
+      const yO = yOf(b.o);
+      const yC = yOf(b.c);
+      commands.push({ op: "rect", rect: {
+        x: x - bodyW / 2, y: Math.min(yO, yC), width: bodyW, height: Math.max(1, Math.abs(yC - yO)),
+      }, color });
+    }
+
+    // 均线与布林带
+    for (let s = 0; s < overlay.series.length; s++) {
+      const series = overlay.series[s];
+      if (series.points.length < 2) continue;
+      const path = series.points.map((p, i) => [i === 0 ? "M" : "L", xOf(p.x), yOf(p.y)]);
+      commands.push({ op: "path", path, color: series.color, width: series.dashed ? 1 : 1.4 });
+    }
+
+    const legend = overlay.legend.map(item => ({ type: "Text", key: key + "-" + item.name,
+      props: { text: item.name, fontSize: 9, textColor: item.color, singleLine: true } }));
+
+    return { type: "Column", key, props: { gap: 3, fillWidth: true }, children: [
+      { type: "Row", props: { gap: 6, alignItems: "center" }, children: [
+        { type: "Text", props: { text: title, fontSize: 11, fontWeight: 650 } },
+        ...legend,
+      ] },
+      { type: "Canvas", key: key + "-canvas", props: { width: KL_W, height: KL_H, commands } },
+      { type: "Row", key: key + "-labels", props: { padding: [0, 5, 0, KL_LEFT - 12], justify: "spaceBetween" },
         children: labels.map(text => ({ type: "Text", props: { text, textColor: "textMuted", fontSize: 10, singleLine: true, tw: "tabular-nums" } })) },
     ] };
   }
@@ -814,18 +951,25 @@
       if (bars.length > 1) {
         const count = Math.min(5, bars.length);
         const dates = Array.from({ length: count }, (_, i) => bars[Math.round(i * (bars.length - 1) / (count - 1))].t.slice(5, 10));
-        children.push(chartSection("daily-chart", "日 K", dates, {
-            type: "candlestick",
-            height: 115,
-            xKind: "category",
-            yTicks: 3,
-            grid: true,
-            gridStyle: "dashed",
-            riseColor: UP,
-            fallColor: DOWN,
-            theme: { riseColor: UP, fallColor: DOWN },
-            candles: bars.map((b, i) => ({ x: i, open: b.o, high: b.h, low: b.l, close: b.c, label: b.t })),
-        }));
+        const overlay = buildOverlays(bars);
+        // 蜡烛和叠加线共用一个 yDomain，否则两张图的比例不同，线会跑出蜡烛范围
+        let lo = Infinity, hi = -Infinity;
+        for (let i = 0; i < bars.length; i++) {
+          if (bars[i].l < lo) lo = bars[i].l;
+          if (bars[i].h > hi) hi = bars[i].h;
+        }
+        for (let i = 0; i < overlay.series.length; i++) {
+          const pts = overlay.series[i].points;
+          for (let j = 0; j < pts.length; j++) {
+            if (pts[j].y < lo) lo = pts[j].y;
+            if (pts[j].y > hi) hi = pts[j].y;
+          }
+        }
+        const pad = (hi - lo) * 0.04 || 1;
+        const yDomain = [lo - pad, hi + pad];
+        const xDomain = [-0.5, bars.length - 0.5];
+
+        children.push(klineSection("daily-chart", "日 K", dates, bars, overlay, yDomain, dec));
       }
 
       if (Object.keys(chartErrors).length) children.push(caption(Object.values(chartErrors).join(" · "), "chart-status", "warning"));
