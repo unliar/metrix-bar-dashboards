@@ -6,7 +6,7 @@
 | --- | --- |
 | 日历 | 中文月历，支持翻月、选择日期和回到今天。 |
 | 本机端口 | 在 macOS 上按进程查看 TCP 监听和 UDP 绑定，支持搜索及按监听范围筛选。 |
-| 行情看板 | 查看美股、港股和 A 股的自选报价、分时和日 K。行情来自东方财富。 |
+| 行情看板 | 查看美股、港股和 A 股的自选报价、分时和日 K。A 股与港股走自建行情网关，美股走东方财富。 |
 
 ## 看板截图
 
@@ -55,5 +55,14 @@ sh support/local-ports/collect-local-ports.sh --watch
 ## 配置行情看板
 
 在看板输入参数中编辑「标的列表」，用逗号分隔。示例为 `US.AAPL,HK.00005,SH.601398`。点击列表中的标的即可查看图表。
+
+### 行情网关
+
+A 股与港股行情来自自建 [market-data-gateway](../market-data-gateway)，默认地址 `https://mdg.flyneko.com`，可在「行情网关」输入框里改成别的实例；留空则全部回退东方财富。港股 / A 股取不到数据（网关缺数、指数字段为空）时，单次请求会自动回退东方财富，不会留空。
+
+- 网关按标的逐个请求，因为它的 HTTP API 没有批量报价接口；N 个自选就是 N 个并发请求。
+- 美股（`US.*`、`105/106/107.*`）不经过网关，仍走东方财富。
+- 把网关换成别的域名时，`dashboards/stock-board.bar` 里的 `<network origin>` 也要一起改，否则请求会被看板沙箱拦截。
+- 「网关数据源(可选)」可填 `eastmoney` / `sina` / `tencent` / `gelonghui` 强制指定 provider，留空由网关自动路由。
 
 `index.json` 位于仓库根目录，`.bar` 文件放在 `dashboards/`，截图放在 `screenshots/`。按看板 ID 将辅助脚本和配置模板放入 `support/<看板 ID>/`。修改 `.bar` 后需更新其版本及索引中的 SHA-256 摘要。[Metrix.Bar 看板源文档](https://metrix.bar/zh/docs/registries)

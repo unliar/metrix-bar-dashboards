@@ -41,18 +41,18 @@
       "id": "stock-board",
       "name": "行情看板 (多市场)",
       "protocol_version": "0",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "category": "other",
       "placements": [
         "menubar"
       ],
       "open_mode": "flyout",
       "window_style": "standard",
-      "description": "美股 / 港股 / A股 自选行情，批量刷新，点击查看分时和日 K",
+      "description": "美股 / 港股 / A股 自选行情，A股与港股走自建行情网关，点击查看分时和日 K",
       "icon": "chart.bar.xaxis",
-      "docs": "查看美股、港股和 A 股的自选报价、分时走势和日 K。行情来自东方财富。\n\n一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。\n自选报价批量刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。\n\n标的写法：\n  105.AAPL      直接给市场号（105/106/107=美股，116=港股，1=沪，0=深/北）\n  US.AAPL       自动探测 NASDAQ / NYSE / AMEX\n  HK.00005      港股\n  SH.601398     沪市（SZ / BJ 同理）\n  IDX.HSI       指数，可用：SH SZ CYB HS300 KC50 HSI HSTECH DJIA NDX SPX\n  601398        裸代码按位数与前缀自动判断市场",
+      "docs": "查看美股、港股和 A 股的自选报价、分时走势和日 K。A 股与港股行情来自自建 market-data-gateway，美股仍走东方财富；网关取不到时自动回退东方财富。\n\n一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。\n自选报价批量刷新（逐个标的并发请求），分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。\n\n标的写法：\n  105.AAPL      直接给市场号（105/106/107=美股，116=港股，1=沪，0=深/北）\n  US.AAPL       自动探测 NASDAQ / NYSE / AMEX\n  HK.00005      港股\n  SH.601398     沪市（SZ / BJ 同理）\n  IDX.HSI       指数，可用：SH SZ CYB HS300 KC50 HSI HSTECH DJIA NDX SPX\n  601398        裸代码按位数与前缀自动判断市场\n\n网关地址在「行情网关」里配置，默认 https://mdg.flyneko.com。看板只允许访问文件 permissions 中声明的域名，换成其它网关地址时需要同步修改 stock-board.bar 的 network 权限。",
       "file": "dashboards/stock-board.bar",
-      "sha256": "fa2e6a7efb1d10e644cc8953c2665556b3dae1df39165edc2c1857909538991d",
+      "sha256": "4dc704afaf5684bdf9f6bff7229929e30d4055a7c8fae455de129b667776cf16",
       "widget": true
     }
   ]
