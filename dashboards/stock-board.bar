@@ -1,4 +1,4 @@
-<bar protocol-version="0" id="stock-board" version="1.6.4" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.6.5" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
   </permissions>
@@ -1005,7 +1005,7 @@
       if (marketTime) children.push(caption("行情时间（本机时区） " + marketTime, "market-time"));
 
       return { tray, panel: {
-        type: "Column", props: { preferredWidth: 365, preferredHeight: 525, padding: 14, gap: 8, fill: true },
+        type: "Column", props: { preferredWidth: 365, preferredHeight: 560, padding: 14, gap: 8, fill: true },
         children: [navigation, { type: "Scroll", key: `detail-${it.token}`, props: { grow: 1, minHeight: 0, fillWidth: true },
           children: [{ type: "Column", props: { gap: 10, fillWidth: true }, children }] }],
       } };
