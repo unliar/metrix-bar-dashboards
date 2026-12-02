@@ -56,6 +56,8 @@ sh support/local-ports/collect-local-ports.sh --watch
 
 在看板输入参数中编辑「标的列表」，用逗号分隔。示例为 `US.AAPL,HK.00005,SH.601398`。点击列表中的标的即可查看图表。
 
+列表每行的副标题会显示最近三个交易日的最低价 `3日低 x.xx`；当日最低跌破前两日最低时标「新低」（用跌色），对应「三日不新低」的判断。日 K 数据缓存 10 分钟，不会跟着 15 秒报价刷新反复请求。
+
 ### 行情网关
 
 美股、港股和 A 股行情全部来自自建 [market-data-gateway](../market-data-gateway)，默认地址 `https://mdg.flyneko.com`，可在「行情网关」输入框里改成别的实例。看板不再直连东方财富，`permissions` 里只声明网关域名。

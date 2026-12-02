@@ -1,4 +1,4 @@
-<bar protocol-version="0" id="stock-board" version="1.4.1" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.5.0" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
   </permissions>
@@ -15,6 +15,7 @@
 
 一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。
 自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。
+列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「新低」；日 K 数据缓存 10 分钟。
 
 标的写法：
   105.AAPL      直接给市场号（105/106/107=美股，116=港股，1=沪，0=深/北）
@@ -345,6 +346,47 @@
     return it.gwPin || it.gwProv || gwProvider;
   }
 
+  // ---------- 三日最低价 ----------
+  // 三日不新低是常用买点条件，列表里给出最近三个交易日的最低价，
+  // 当日最低跌破前两日最低时标「新低」。日 K 变化慢，缓存 10 分钟，
+  // 避免 15 秒一轮的刷新把请求数翻倍。
+  const LOW3_TTL = 10 * 60 * 1000;
+
+  async function ensureLow3(it, force = false) {
+    const cache = it.low3 ??= { value: null, prevMin: null, todayLow: null, at: 0, error: null, pending: null };
+    const now = Date.now();
+    if (cache.pending) return cache.pending;
+    if (!force && cache.at && now - cache.at < LOW3_TTL) return cache;
+
+    cache.pending = (async () => {
+      try {
+        const j = await getJSON(gwURL(GW_KLINE, { symbol: it.gw, interval: "1d", limit: 6, provider: chartProvider(it) }));
+        const bars = dailyFromGateway(j);
+        if (bars.length < 2) throw new Error("日 K 不足");
+        const tail = bars.slice(-3);
+        cache.value = Math.min.apply(null, tail.map(b => b.l));
+        cache.todayLow = tail[tail.length - 1].l;
+        cache.prevMin = tail.length >= 3 ? Math.min(tail[0].l, tail[1].l) : null;
+        cache.error = null;
+        cache.at = Date.now();
+      } catch (e) {
+        cache.error = failure(e);
+      } finally {
+        cache.pending = null;
+      }
+    })();
+    return cache.pending;
+  }
+
+  function low3Label(it, dec) {
+    const l3 = it.low3;
+    if (!l3 || l3.value == null) return null;
+    return {
+      text: "3日低 " + quote(l3.value, dec),
+      newLow: l3.prevMin != null && l3.todayLow != null && l3.todayLow < l3.prevMin,
+    };
+  }
+
   function loadDetail(it, force = false) {
     const detail = it.detail ??= { quote: null, trend: [], daily: [], quoteAt: null, chartAt: {}, chartErrors: {} };
     if (detail.pending) return detail.pending;
@@ -388,7 +430,9 @@
   }
 
   // 网关没有批量接口，逐标的并发请求；单个失败不影响其它标的
-  async function loadQuotes(current) {
+  async function loadQuotes(current, force = false) {
+    // 三日低和报价并发取，命中缓存时立即返回
+    const lowTask = Promise.all(current.map(it => ensureLow3(it, force).catch(() => null)));
     const results = await Promise.all(current.map(async it => {
       try {
         return { it, quote: await resolveQuote(it) };
@@ -411,6 +455,7 @@
         $metrix.log("行情看板：报价获取失败", r.it.token, r.error);
       }
     }
+    await lowTask;
     if (!updated) throw new Error(results.map(r => r.error).filter(Boolean)[0] || "本次刷新未取得报价");
     return receivedAt;
   }
@@ -421,7 +466,7 @@
     if (!current.length) return;
     if (current.length === 1) return loadDetail(current[0], env.reason === "manual");
     if (pendingQuotes?.items === current) return pendingQuotes.task;
-    const task = loadQuotes(current).then(time => {
+    const task = loadQuotes(current, env.reason === "manual").then(time => {
       if (items !== current) return;
       lastQuote = time;
       err = null;
@@ -719,7 +764,13 @@
           title: disp + " " + quote(head.quote.price, head.quote.dec) + " " + percent(rr) + (hit ? " ‼" : ""),
           error: err || (head.miss ? "菜单栏标的报价未更新" : undefined),
           tooltip:
-            rows.map(x => x.quote ? `${x.quote.name || x.token} ${quote(x.quote.price, x.quote.dec)} ${percent(x.quote.changePct)}${err || x.miss ? " · 上次报价" : ""}` : `${x.token} —`).join("\n") +
+            rows.map(x => {
+              if (!x.quote) return `${x.token} —`;
+              const low = low3Label(x, x.quote.dec);
+              return `${x.quote.name || x.token} ${quote(x.quote.price, x.quote.dec)} ${percent(x.quote.changePct)}` +
+                (low ? ` · 3日低 ${quote(x.low3.value, x.quote.dec)}${low.newLow ? " 新低" : ""}` : "") +
+                (err || x.miss ? " · 上次报价" : "");
+            }).join("\n") +
             "\n涨 " + up + " / 跌 " + down + " / 平 " + flat,
         };
       } else {
@@ -749,7 +800,11 @@
         const has = Boolean(q && Number.isFinite(q.price));
         const rate = has && Number.isFinite(q.changePct) ? q.changePct : null;
         const hit = !err && !it.miss && overThreshold(rate, alertPct);
-        const status = has && (err || it.miss) ? " · 上次报价" : it.miss ? " · 暂无报价" : "";
+        const status = has && (err || it.miss) ? "上次报价" : it.miss ? "暂无报价" : "";
+        const low = low3Label(it, has ? q.dec : 2);
+        // 副标题：市场+代码 · 报价状态 · 3日低（跌破前两日最低时标「新低」）
+        const subline = [(it.label ? it.label + " " : "") + code, status, low ? low.text + (low.newLow ? " 新低" : "") : null]
+          .filter(Boolean).join(" · ");
 
         listRows.push({
           type: "ButtonBase", key: "quote-" + it.token,
@@ -763,7 +818,7 @@
               props: { gap: 1 },
               children: [
                 { type: "Text", props: { text: name, fontSize: 12, bold: true } },
-                { type: "Text", key: "symbol-" + it.token, props: { text: (it.label ? it.label + " " : "") + code + status, fontSize: 10, textColor: "textMuted" } },
+                { type: "Text", key: "symbol-" + it.token, props: { text: subline, fontSize: 10, textColor: low && low.newLow ? DOWN : "textMuted", maxLines: 1 } },
               ],
             },
             { type: "Spacer" },
