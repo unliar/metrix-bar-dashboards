@@ -1,4 +1,4 @@
-<bar protocol-version="0" id="stock-board" version="1.6.2" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.6.3" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
   </permissions>
@@ -16,7 +16,7 @@
 
 一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。
 自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。
-日 K 叠加 MA5 / MA10 / MA30 / MA47 与布林带（20 日，±2σ）。原生 candlestick 不支持叠加 series，这里用 Canvas 自绘。
+日 K 叠加 MA5 / MA10 / MA30 / MA47 与布林带（20 日，±2σ，中轨即 MA20）。原生 candlestick 不支持叠加 series，这里用 Canvas 自绘。
 列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「▼新低」；日 K 数据缓存 10 分钟。
 
 两个阈值互不影响：
@@ -352,6 +352,7 @@
   const MA_DEFS = [[5, "MA5"], [10, "MA10"], [30, "MA30"], [47, "MA47"]];
   const MA_COLORS = ["#f59e0b", "#60a5fa", "#8b5cf6", "#ec4899"];
   const BOLL_COLOR = "#9ca3af";
+  const BOLL_MID_COLOR = "#cbd5e1";
 
   // 简单移动平均，返回与输入等长的数组，不足周期处为 null
   function movingAverage(values, period) {
@@ -403,12 +404,19 @@
       }
     }
     const boll = bollinger(closes, 20, 2);
-    [["BOLL上", boll.upper, true], ["BOLL下", boll.lower, true]].forEach(([name, values, dashed]) => {
+    // 中轨 = MA20：比上下轨画得更实，颜色也亮一档，便于分辨
+    const bollSeries = [
+      ["BOLL上", boll.upper, true, BOLL_COLOR],
+      ["BOLL中", boll.mid, false, BOLL_MID_COLOR],
+      ["BOLL下", boll.lower, true, BOLL_COLOR],
+    ];
+    // 图例按 上 / 中 / 下 排列，绘制顺序把中轨放到最后（压在上层）
+    bollSeries.forEach(([name, values, , color]) => {
+      if (toPoints(values).length > 1) legend.push({ name, color });
+    });
+    [bollSeries[0], bollSeries[2], bollSeries[1]].forEach(([name, values, dashed, color]) => {
       const pts = toPoints(values);
-      if (pts.length > 1) {
-        series.push({ name, color: BOLL_COLOR, dashed, points: pts });
-        legend.push({ name, color: BOLL_COLOR });
-      }
+      if (pts.length > 1) series.push({ name, color, dashed, points: pts });
     });
     return { series, legend };
   }
