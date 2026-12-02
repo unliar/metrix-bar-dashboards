@@ -1,13 +1,14 @@
-<bar protocol-version="0" id="stock-board" version="1.6.0" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.7.0" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
   </permissions>
 
   <inputs>
     <input name="symbols" type="string" label="标的列表" default="US.AAPL,HK.00005,SH.601398" help="逗号分隔。支持 US.AAPL / AAPL.US / HK.00005 / SH.601398 / SZ.000001 / BJ.920819 / IDX.HSI，也可直接写 105.AAPL 或裸代码" />
-    <input name="alertPct" type="string" label="提醒阈值(%)" default="3" help="涨跌幅绝对值达到阈值时显示 ‼；现价距三日最低价 ≤ 该阈值（含已跌破）时发系统通知。填 0 关闭。" />
+    <input name="alertPct" type="string" label="提醒阈值(%)" default="3" help="涨跌幅绝对值达到阈值时显示 ‼ 标记，填 0 关闭。" />
     <input name="gateway" type="string" label="行情网关" default="https://mdg.flyneko.com" help="自建 market-data-gateway 地址。换域名时需同时改文件的 network 权限。" />
     <input name="provider" type="string" label="网关数据源(可选)" default="" help="sina / tencent / gelonghui，留空由网关自动路由。" />
+    <input name="nearPct" type="string" label="三日新低预警(%)" default="1" help="现价距三日最低价 ≤ 该百分比（含已跌破）时发系统通知并在行内标 ⚠，填 0 关闭。" />
   </inputs>
 
   <docs><![CDATA[
@@ -17,7 +18,10 @@
 自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。
 列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「▼新低」；日 K 数据缓存 10 分钟。
 
-「提醒阈值」两用：涨跌幅绝对值达到阈值时标 ‼；现价距三日低 ≤ 阈值（含已跌破）时发 macOS 系统通知，并在行内标 ⚠。同一标的每天只提醒一次，价格回到阈值 +0.5% 以上后重新武装。首次使用需允许 Metrix.Bar 的通知权限。
+两个阈值互不影响：
+  「提醒阈值」     涨跌幅绝对值达到该值时标 ‼
+  「三日新低预警」 现价距三日低 ≤ 该值（含已跌破）时发 macOS 系统通知，并在行内标 ⚠
+同一个标的每天只提醒一次，价格回到预警值 +0.5% 以上后重新武装。首次使用需允许 Metrix.Bar 的通知权限。
 
 标的写法：
   105.AAPL      直接给市场号（105/106/107=美股，116=港股，1=沪，0=深/北）
@@ -402,8 +406,9 @@
   }
 
   // ---------- 逼近三日低提醒 ----------
-  // 复用「提醒阈值」：现价距三日低 ≤ 阈值（含已跌破）时发系统通知。
-  // 每个标的每天只提醒一次；价格回到阈值 + 0.5% 以上后重新武装，
+  // 独立的「三日新低预警」：现价距三日低 ≤ 预警值时发系统通知，
+  // 与「提醒阈值」（涨跌幅 ‼）互不影响。每个标的每天只提醒一次；
+  // 价格回到预警值 + 0.5% 以上后重新武装，
   // 避免在阈值边缘反复横跳时刷屏。状态存 localStorage，重启后不重复。
   const NEAR_STORE = "stock-board.near-low.v1";
   const NEAR_REARM = 0.5;
@@ -441,8 +446,8 @@
     return { quote: q, low, gap: ((q.price - low.value) / low.value) * 100 };
   }
 
-  function checkNearLow(current, alertPct) {
-    if (!(alertPct > 0)) return;
+  function checkNearLow(current, nearPct) {
+    if (!(nearPct > 0)) return;
     const state = readNearState();
     const today = dateLabel(new Date());
     let dirty = false;
@@ -452,7 +457,7 @@
       if (!info) continue;
       const key = it.gw || it.token;
       const rec = state[key];
-      if (info.gap <= alertPct) {
+      if (info.gap <= nearPct) {
         if (rec && rec.date === today) continue;
         state[key] = { date: today, gap: Number(info.gap.toFixed(2)) };
         dirty = true;
@@ -464,7 +469,7 @@
           (down ? "已跌破 " + Math.abs(info.gap).toFixed(2) + "%" : "距离 " + info.gap.toFixed(2) + "%"),
           "near-low:" + key
         );
-      } else if (rec && rec.date === today && info.gap > alertPct + NEAR_REARM) {
+      } else if (rec && rec.date === today && info.gap > nearPct + NEAR_REARM) {
         // 回到安全区，允许当天再次提醒
         delete state[key];
         dirty = true;
@@ -549,8 +554,8 @@
     if (!current.length) return;
 
     const manual = env.reason === "manual";
-    const raw = Number(env.inputs.alertPct ?? "3");
-    const alertPct = Number.isFinite(raw) ? Math.abs(raw) : 3;
+    const nearRaw = Number(env.inputs.nearPct ?? "1");
+    const nearPct = Number.isFinite(nearRaw) ? Math.abs(nearRaw) : 1;
     // 三日低与报价并发取，命中缓存时立即返回；通知要等两者都就绪再判断
     const lowTask = Promise.all(current.map(it => ensureLow3(it, manual).catch(() => null)));
 
@@ -575,7 +580,7 @@
     }
 
     await lowTask;
-    if (items === current) checkNearLow(current, alertPct);
+    if (items === current) checkNearLow(current, nearPct);
   }
 
   const caption = (text, key, color = "textMuted") => ({
@@ -656,6 +661,8 @@
       sync(env);
       const value = Number(env.inputs.alertPct ?? "3");
       const alertPct = Number.isFinite(value) ? Math.abs(value) : 3;
+      const nearValue = Number(env.inputs.nearPct ?? "1");
+      const nearPct = Number.isFinite(nearValue) ? Math.abs(nearValue) : 1;
       const reload = () => refresh({ ...env, reason: "manual" });
       const widget = stockWidget();
       if (!items.length) {
@@ -672,7 +679,7 @@
       }
 
       if (items.length === 1) return { ...this.detail(items[0], alertPct, reload), widget };
-      const list = this.list(alertPct, reload);
+      const list = this.list(alertPct, nearPct, reload);
       return { ...list, panel: selected ? this.detail(selected, alertPct, reload).panel : list.panel, widget };
     },
 
@@ -832,7 +839,7 @@
       } };
     },
 
-    list(alertPct, reload) {
+    list(alertPct, nearPct, reload) {
       // 按涨跌幅降序；取不到数据的沉底
       const rateOf = it => (it.quote && Number.isFinite(it.quote.changePct) ? it.quote.changePct : -9999);
       const rows = items.slice().sort((a, b) => {
@@ -899,9 +906,9 @@
         const hit = !err && !it.miss && overThreshold(rate, alertPct);
         const status = has && (err || it.miss) ? "上次报价" : it.miss ? "暂无报价" : "";
         const low = low3Label(it, has ? q.dec : 2);
-        // 现价距三日低 ≤ 提醒阈值时加 ⚠（与系统通知同一条件）
+        // 现价距三日低 ≤ 提醒阈值时加 ⚠（与系统通知同一条件，用「三日新低预警」值）
         const gap = has && low ? ((q.price - low.value) / low.value) * 100 : null;
-        const near = gap != null && alertPct > 0 && gap <= alertPct;
+        const near = gap != null && nearPct > 0 && gap <= nearPct;
         // 副标题：市场+代码 · 报价状态 · 3日低（跌破前两日最低标「▼新低」，逼近阈值标「⚠」）
         const subline = [(it.label ? it.label + " " : "") + code, status,
           low ? low.text + (low.newLow ? " ▼新低" : near ? " ⚠" : "") : null]
