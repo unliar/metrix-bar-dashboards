@@ -1,29 +1,27 @@
-<bar protocol-version="0" id="stock-board" version="1.3.1" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，A股与港股走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.4.0" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
-    <network origin="https://push2.eastmoney.com" />
-    <network origin="https://push2his.eastmoney.com" />
   </permissions>
 
   <inputs>
-    <input name="symbols" type="string" label="标的列表" default="105.AAPL,HK.00005,SH.601398" help="逗号分隔。支持 US.AAPL / HK.00005 / SH.601398 / SZ.000001 / BJ.920819 / IDX.HSI，也可直接写 105.AAPL 或裸代码" />
+    <input name="symbols" type="string" label="标的列表" default="US.AAPL,HK.00005,SH.601398" help="逗号分隔。支持 US.AAPL / AAPL.US / HK.00005 / SH.601398 / SZ.000001 / BJ.920819 / IDX.HSI，也可直接写 105.AAPL 或裸代码" />
     <input name="alertPct" type="string" label="提醒阈值(%)" default="3" help="涨跌幅绝对值达到阈值时显示标记，填 0 关闭。" />
-    <input name="gateway" type="string" label="行情网关" default="https://mdg.flyneko.com" help="自建 market-data-gateway 地址，提供 A股 / 港股行情。留空则全部回退东方财富。换域名时需同时改文件的 network 权限。" />
-    <input name="provider" type="string" label="网关数据源(可选)" default="" help="eastmoney / sina / tencent / gelonghui，留空由网关自动路由。" />
+    <input name="gateway" type="string" label="行情网关" default="https://mdg.flyneko.com" help="自建 market-data-gateway 地址。换域名时需同时改文件的 network 权限。" />
+    <input name="provider" type="string" label="网关数据源(可选)" default="" help="sina / tencent / gelonghui，留空由网关自动路由。" />
   </inputs>
 
   <docs><![CDATA[
-查看美股、港股和 A 股的自选报价、分时走势和日 K。A 股与港股行情来自自建 market-data-gateway，美股仍走东方财富；网关取不到时自动回退东方财富。
+查看美股、港股和 A 股的自选报价、分时走势和日 K。行情全部来自自建 market-data-gateway。
 
 一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。
-自选报价批量刷新（逐个标的并发请求），分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。
+自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。
 
 标的写法：
   105.AAPL      直接给市场号（105/106/107=美股，116=港股，1=沪，0=深/北）
-  US.AAPL       自动探测 NASDAQ / NYSE / AMEX
+  US.AAPL       AAPL.US 同样可用，代码本身带点的写 US.BRK.B 或 BRK.B.US
   HK.00005      港股
   SH.601398     沪市（SZ / BJ 同理）
-  IDX.HSI       指数，可用：SH SZ CYB HS300 KC50 HSI HSTECH DJIA NDX SPX
+  IDX.HSI       指数，可用：SH SZ CYB HS300 KC50 HSI HSTECH DJIA NDX SPX IXIC
   601398        裸代码按位数与前缀自动判断市场
 
 网关地址在「行情网关」里配置，默认 https://mdg.flyneko.com。看板只允许访问文件 permissions 中声明的域名，换成其它网关地址时需要同步修改 stock-board.bar 的 network 权限。
@@ -35,30 +33,33 @@
   const DOWN = "#10b981";
   const FLAT = "#9ca3af";
 
-  // 自建行情网关（market-data-gateway）：A 股 / 港股 / 部分指数
+  // 自建行情网关（market-data-gateway）：美股 / 港股 / A 股
   const GW_DEFAULT = "https://mdg.flyneko.com";
   const GW_QUOTE = "/api/v1/market/quote";
   const GW_TREND = "/api/v1/market/minute-line";
   const GW_KLINE = "/api/v1/market/kline";
 
-  // 东方财富：美股行情 + 网关不可用时的兜底
-  const EM_SNAP = "https://push2.eastmoney.com/api/qt/stock/get";
-  const EM_TREND = "https://push2his.eastmoney.com/api/qt/stock/trends2/get";
-  const EM_KLINE = "https://push2his.eastmoney.com/api/qt/stock/kline/get";
-
-  // 指数：IDX.XXX -> { 网关代码, 东财 secid }
+  // 指数：IDX.XXX -> 网关代码 + 固定数据源
+  // 指数在不同源上可能指向别的品种（实测 DJIA.US 在 gelonghui 是一只 ETF），
+  // 所以指数只认钉死的那个 provider，失败就报缺数据，绝不换源串数据。
   const INDEX = {
-    SH: { gw: "000001.SH", em: "1.000001" },
-    SZ: { gw: "399001.SZ", em: "0.399001" },
-    CYB: { gw: "399006.SZ", em: "0.399006" },
-    HS300: { gw: "000300.SH", em: "1.000300" },
-    KC50: { gw: "000688.SH", em: "1.000688" },
-    HSI: { gw: "HSI.HK", em: "100.HSI" },
-    HSTECH: { em: "124.HSTECH" },
-    DJIA: { em: "100.DJIA" },
-    NDX: { em: "100.NDX" },
-    SPX: { em: "100.SPX" },
+    SH: { gw: "000001.SH", provider: "tencent" },
+    SZ: { gw: "399001.SZ", provider: "tencent" },
+    CYB: { gw: "399006.SZ", provider: "tencent" },
+    HS300: { gw: "000300.SH", provider: "tencent" },
+    KC50: { gw: "000688.SH", provider: "tencent" },
+    HSI: { gw: "HSI.HK", provider: "gelonghui" },
+    HSTECH: { gw: "HSTECH.HK", provider: "gelonghui" },
+    DJIA: { gw: "DJI.US", provider: "sina" },
+    NDX: { gw: "NDX.US", provider: "sina" },
+    SPX: { gw: "INX.US", provider: "sina" },
+    IXIC: { gw: "IXIC.US", provider: "sina" },
   };
+
+  // 网关按 (symbol, interval) 做一致性哈希路由，某些标的会长期落在取不到数的 provider 上
+  // （实测 sina 对部分科创板个股返回 last=0）。取不到报价就换源重试，并记住可用的那个，
+  // 稳态下仍然只有 1 个请求。
+  const GW_PROVIDER_CHAIN = ["tencent", "gelonghui", "sina"];
 
   let items = [];
   let rawSig = null;
@@ -131,31 +132,48 @@
     return gwBase + path + (qs ? "?" + qs : "");
   }
 
-  function ymd(daysAgo) {
-    const d = new Date(Date.now() - daysAgo * 86400000);
-    return "" + d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0");
-  }
-
   const isBjCode = code => /^(92|83|87|43)/.test(String(code || ""));
 
-  // 一个 token 展开成「网关代码 + 东财 secid」候选
+  // 展示用短代码：去掉市场前缀/后缀，保留代码里的点（BRK.B）
+  function shortCode(token) {
+    const raw = String(token || "");
+    if (/^IDX\./i.test(raw)) return raw.slice(4);   // IDX.HSI -> HSI
+    const parts = raw.split(".");
+    if (parts.length > 1 && /^(SH|SZ|BJ|HK|US)$/.test(parts[parts.length - 1])) parts.pop();
+    if (parts.length > 1 && /^(\d+|US|HK|SH|SZ|BJ|IDX)$/.test(parts[0])) parts.shift();
+    return parts.join(".") || String(token || "");
+  }
+
+  // 一个 token 展开成网关代码；指数额外带上固定 provider
   function candidates(token) {
     const t = String(token || "").trim().toUpperCase();
     if (!t) return null;
+
+    // 美股代码后缀写法：AAPL.US / BRK.B.US
+    if (/^[A-Z][A-Z0-9]*(\.[A-Z0-9]+)*\.US$/.test(t)) return { token: t, label: "美股", gw: t };
 
     // 已经是东财 secid 形式：105.AAPL / 1.601398 / 116.00700
     if (/^\d+\.[A-Z0-9]+$/.test(t)) {
       const dot = t.indexOf(".");
       const market = Number(t.slice(0, dot));
       const code = t.slice(dot + 1);
-      if (market === 1) return { token: t, label: "沪", gw: code + ".SH", em: [t] };
-      if (market === 0) {
-        const bj = isBjCode(code);
-        return { token: t, label: bj ? "北" : "深", gw: code + "." + (bj ? "BJ" : "SZ"), em: [t] };
+      if (market === 1) {
+        const idx = /^000\d{3}$/.test(code); // 上证指数系：000001 / 000300 / 000688
+        return { token: t, label: idx ? "指数" : "沪", gw: code + ".SH", isIndex: idx, gwPin: idx ? "tencent" : null };
       }
-      if (market === 116) return { token: t, label: "港股", gw: code + ".HK", em: [t] };
-      if (market === 105 || market === 106 || market === 107) return { token: t, label: "美股", em: [t] };
-      if (market === 100 || market === 124) return { token: t, label: "指数", em: [t], isIndex: true };
+      if (market === 0) {
+        const idx = /^399\d{3}$/.test(code); // 深证指数系：399001 / 399006
+        const bj = isBjCode(code);
+        return { token: t, label: idx ? "指数" : bj ? "北" : "深", gw: code + "." + (idx ? "SZ" : bj ? "BJ" : "SZ"), isIndex: idx, gwPin: idx ? "tencent" : null };
+      }
+      if (market === 116) return { token: t, label: "港股", gw: code + ".HK" };
+      if (market === 105 || market === 106 || market === 107) return { token: t, label: "美股", gw: code + ".US" };
+      if (market === 100 || market === 124) {
+        // 100.HSI / 124.HSTECH 这类老写法按指数表翻译，其余按美股指数（sina）处理
+        const id = INDEX[code];
+        if (id) return { token: t, label: "指数", gw: id.gw, isIndex: true, gwPin: id.provider };
+        return { token: t, label: "指数", gw: code + ".US", isIndex: true, gwPin: "sina" };
+      }
       throw new Error("未知市场号 " + market + "（可用 1/0/116/105/106/107/100/124）");
     }
 
@@ -164,7 +182,7 @@
       const k = t.slice(4);
       const id = INDEX[k];
       if (!id) throw new Error("未知指数 " + k + "，可用 " + Object.keys(INDEX).join("/"));
-      return { token: t, label: "指数", gw: id.gw, em: [id.em], isIndex: true };
+      return { token: t, label: "指数", gw: id.gw, isIndex: true, gwPin: id.provider };
     }
 
     const dot = t.indexOf(".");
@@ -172,27 +190,27 @@
       const pre = t.slice(0, dot);
       const code = t.slice(dot + 1);
       if (pre === "SH") {
-        const idx = /^000\d{3}$/.test(code); // 上证指数系：000001 / 000300 / 000688
-        return { token: t, label: idx ? "指数" : "沪", gw: code + ".SH", em: ["1." + code], isIndex: idx };
+        const idx = /^000\d{3}$/.test(code);
+        return { token: t, label: idx ? "指数" : "沪", gw: code + ".SH", isIndex: idx, gwPin: idx ? "tencent" : null };
       }
       if (pre === "SZ") {
-        const idx = /^399\d{3}$/.test(code); // 深证指数系：399001 / 399006
-        return { token: t, label: idx ? "指数" : "深", gw: code + ".SZ", em: ["0." + code], isIndex: idx };
+        const idx = /^399\d{3}$/.test(code);
+        return { token: t, label: idx ? "指数" : "深", gw: code + ".SZ", isIndex: idx, gwPin: idx ? "tencent" : null };
       }
-      if (pre === "BJ") return { token: t, label: "北", gw: code + ".BJ", em: ["0." + code] };
-      if (pre === "HK") return { token: t, label: "港股", gw: code + ".HK", em: ["116." + code] };
-      if (pre === "US") return { token: t, label: "美股", em: ["105." + code, "106." + code, "107." + code] };
+      if (pre === "BJ") return { token: t, label: "北", gw: code + ".BJ" };
+      if (pre === "HK") return { token: t, label: "港股", gw: code + ".HK" };
+      if (pre === "US") return { token: t, label: "美股", gw: code + ".US" };
       throw new Error("未知市场前缀 " + pre + "（可用 US/HK/SH/SZ/BJ/IDX，或直接写市场号）");
     }
 
     // 裸代码：按位数与首位判断（5 开头是沪市 ETF/LOF，别漏）
     if (/^\d{6}$/.test(t)) {
-      if (isBjCode(t)) return { token: t, label: "北", gw: t + ".BJ", em: ["0." + t] };
-      if (/^[569]/.test(t)) return { token: t, label: "沪", gw: t + ".SH", em: ["1." + t] };
-      return { token: t, label: "深", gw: t + ".SZ", em: ["0." + t] };
+      if (isBjCode(t)) return { token: t, label: "北", gw: t + ".BJ" };
+      if (/^[569]/.test(t)) return { token: t, label: "沪", gw: t + ".SH" };
+      return { token: t, label: "深", gw: t + ".SZ" };
     }
-    if (/^\d{5}$/.test(t)) return { token: t, label: "港股", gw: t + ".HK", em: ["116." + t] };
-    if (/^[A-Z][A-Z0-9]*$/.test(t)) return { token: t, label: "美股", em: ["105." + t, "106." + t, "107." + t] };
+    if (/^\d{5}$/.test(t)) return { token: t, label: "港股", gw: t + ".HK" };
+    if (/^[A-Z][A-Z0-9]*$/.test(t)) return { token: t, label: "美股", gw: t + ".US" };
 
     throw new Error("无法识别的标的 " + token);
   }
@@ -215,16 +233,19 @@
     for (let i = 0; i < parts.length; i++) {
       try {
         const c = candidates(parts[i]);
-        if (!c || seen.has(c.token)) continue;
-        seen.add(c.token);
-        items.push({ ...c, emResolved: null, src: null, quote: null, miss: false, detail: null });
+        if (!c) continue;
+        // 同一个标的可能被写成多种形式（US.AAPL / AAPL.US / 105.AAPL），按网关代码去重
+        const key = c.gw || c.token;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({ ...c, gwProv: c.gwPin || null, quote: null, miss: false, detail: null });
       } catch (e) {
         configErrors.push(failure(e));
       }
     }
   }
 
-  // ---------- 网关报价 ----------
+  // ---------- 报价 ----------
 
   function quoteFromGateway(data, it) {
     const last = finite(data?.last);
@@ -251,68 +272,15 @@
       changePct: changePct !== null ? changePct : (prev && prev > 0 ? ((last - prev) / prev) * 100 : null),
       volume: volume && volume > 0 ? volume : null,
       amount: amount && amount > 0 ? amount : null,
-      turnover: null,
-      pe: null,
-      pb: null,
       time: Number.isFinite(Date.parse(data?.timestamp)) ? Date.parse(data.timestamp) : null,
       dec: it.isIndex ? 2 : priceDecimals(last, prev, finite(data?.open)),
-      source: "gateway",
     };
   }
 
-  // ---------- 东财报价（美股 / 兜底） ----------
-
-  async function emSnap(cands, cached) {
-    const list = cached ? [cached] : cands;
-    let error;
-    for (let i = 0; i < list.length; i++) {
-      try {
-        const j = await getJSON(
-          EM_SNAP + "?secid=" + encodeURIComponent(list[i]) +
-          "&fields=f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f86,f107,f162,f167,f168,f169,f170,f171"
-        );
-        if (j && j.data && typeof j.data.f43 === "number" && j.data.f43 > 0) return { id: list[i], data: j.data };
-      } catch (e) {
-        error = e;
-      }
-    }
-    if (error) throw error;
-    return null;
-  }
-
-  function quoteFromEm(data, it) {
-    const dec = typeof data.f59 === "number" ? data.f59 : 2;
-    const scale = Math.pow(10, dec);
-    const px = v => (typeof v === "number" ? v / scale : null);
-    const price = px(data.f43);
-    if (price === null) return null;
-    return {
-      name: String(data.f58 || "").trim() || it.token,
-      price,
-      open: px(data.f46),
-      high: px(data.f44),
-      low: px(data.f45),
-      prevClose: px(data.f60),
-      change: px(data.f169),
-      changePct: typeof data.f170 === "number" ? data.f170 / 100 : null,
-      volume: typeof data.f47 === "number" && data.f47 > 0 ? data.f47 : null,
-      amount: typeof data.f48 === "number" && data.f48 > 0 ? data.f48 : null,
-      turnover: typeof data.f168 === "number" && data.f168 > 0 ? data.f168 / 100 : null,
-      pe: typeof data.f162 === "number" && data.f162 > 0 ? data.f162 : null,
-      pb: typeof data.f167 === "number" && data.f167 > 0 ? data.f167 : null,
-      time: Number.isFinite(data.f86) && data.f86 > 0 ? data.f86 * 1000 : null,
-      dec: it.isIndex ? 2 : dec,
-      source: "eastmoney",
-    };
-  }
-
-  // 网关按 (symbol, interval) 做一致性哈希路由，某些标的会长期落在取不到数的 provider 上
-  // （实测 sina 对部分科创板个股返回 last=0）。取不到就让网关换源重试，并记住可用的那个，
-  // 稳态下仍然只有 1 个请求。
-  const GW_PROVIDER_CHAIN = ["tencent", "gelonghui", "sina", "eastmoney"];
-
+  // 用户钉死 provider 或指数钉源时只用那一个，不换源
   function providerOrder(it) {
     if (gwProvider) return [gwProvider];
+    if (it.gwPin) return [it.gwPin];
     const order = [];
     const push = p => { if (order.indexOf(p) < 0) order.push(p); };
     if (it.gwProv) push(it.gwProv);   // 上次成功的源优先
@@ -321,35 +289,22 @@
     return order;
   }
 
-  // 网关优先，美股或网关缺失时回退东财
   async function resolveQuote(it) {
+    if (!it.gw) throw new Error(it.token + " 不是网关支持的标的");
+    const order = providerOrder(it);
     let error;
-    if (it.gw) {
-      const order = providerOrder(it);
-      for (let i = 0; i < order.length; i++) {
-        try {
-          const j = await getJSON(gwURL(GW_QUOTE, { symbol: it.gw, provider: order[i] }));
-          const q = quoteFromGateway(j?.quote, it);
-          if (q) {
-            if (!gwProvider && j?.provider) it.gwProv = j.provider;
-            it.src = "gateway";
-            it.resolvedLabel = it.gw;
-            return q;
-          }
-          error = new Error("网关暂无 " + it.gw + " 的报价");
-        } catch (e) {
-          error = e;
+    for (let i = 0; i < order.length; i++) {
+      try {
+        const j = await getJSON(gwURL(GW_QUOTE, { symbol: it.gw, provider: order[i] }));
+        const q = quoteFromGateway(j?.quote, it);
+        if (q) {
+          if (!gwProvider && !it.gwPin && j?.provider) it.gwProv = j.provider;
+          it.resolvedLabel = it.gw;
+          return q;
         }
-      }
-    }
-    if (it.em && it.em.length) {
-      const hit = await emSnap(it.em, it.emResolved);
-      if (hit) {
-        it.emResolved = hit.id;
-        it.src = "eastmoney";
-        it.resolvedLabel = hit.id;
-        const q = quoteFromEm(hit.data, it);
-        if (q) return q;
+        error = new Error("网关暂无 " + it.gw + " 的报价");
+      } catch (e) {
+        error = e;
       }
     }
     throw error || new Error("暂时取不到 " + it.token + " 的报价");
@@ -369,24 +324,6 @@
     return pts;
   }
 
-  async function emTrend(it, dec) {
-    const secid = it.emResolved || (it.em && it.em[0]);
-    if (!secid) return [];
-    const rows = (await getJSON(EM_TREND + "?secid=" + encodeURIComponent(secid) +
-      "&fields1=f1,f2,f3,f4&fields2=f51,f53,f56&iscr=0&ndays=1"))?.data?.trends;
-    const pts = [];
-    for (let i = 0; i < (rows ?? []).length; i++) {
-      const cols = String(rows[i]).split(",");
-      if (cols.length < 2) continue;
-      const p = parseFloat(cols[1]);
-      if (!Number.isFinite(p) || p <= 0) continue;
-      const ms = Date.parse(cols[0].replace(" ", "T"));
-      if (!Number.isFinite(ms)) continue;
-      pts.push({ x: ms, y: p, label: String(cols[0]).slice(11, 16), valueLabel: num(p, dec) });
-    }
-    return pts;
-  }
-
   // ---------- 日 K ----------
 
   function dailyFromGateway(j) {
@@ -402,23 +339,11 @@
     return bars;
   }
 
-  async function emDaily(it) {
-    const secid = it.emResolved || (it.em && it.em[0]);
-    if (!secid) return [];
-    const rows = (await getJSON(EM_KLINE + "?secid=" + encodeURIComponent(secid) +
-      "&klt=101&fqt=1&beg=" + ymd(120) + "&end=20500101&lmt=200&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56"))?.data?.klines;
-    const bars = [];
-    for (let i = 0; i < (rows ?? []).length; i++) {
-      const c = String(rows[i]).split(",");
-      if (c.length < 5) continue;
-      const o = parseFloat(c[1]), cl = parseFloat(c[2]), h = parseFloat(c[3]), l = parseFloat(c[4]);
-      if ([o, cl, h, l].some(v => !Number.isFinite(v) || v <= 0)) continue;
-      bars.push({ t: c[0], o, c: cl, h, l });
-    }
-    return bars;
-  }
-
   // ---------- 刷新 ----------
+
+  function chartProvider(it) {
+    return it.gwPin || it.gwProv || gwProvider;
+  }
 
   function loadDetail(it, force = false) {
     const detail = it.detail ??= { quote: null, trend: [], daily: [], quoteAt: null, chartAt: {}, chartErrors: {} };
@@ -440,26 +365,10 @@
 
       const dec = detail.quote.dec;
       const charts = [
-        ["trend", "分时", 55000, async () => {
-          if (it.gw) {
-            try {
-              const j = await getJSON(gwURL(GW_TREND, { symbol: it.gw, provider: it.gwProv || gwProvider }));
-              const pts = trendFromGateway(j, dec);
-              if (pts.length >= 2) return pts;
-            } catch (e) { /* 回退东财 */ }
-          }
-          return emTrend(it, dec);
-        }],
-        ["daily", "日 K", 550000, async () => {
-          if (it.gw) {
-            try {
-              const j = await getJSON(gwURL(GW_KLINE, { symbol: it.gw, interval: "1d", limit: 200, provider: it.gwProv || gwProvider }));
-              const bars = dailyFromGateway(j);
-              if (bars.length >= 2) return bars;
-            } catch (e) { /* 回退东财 */ }
-          }
-          return emDaily(it);
-        }],
+        ["trend", "分时", 55000, async () => trendFromGateway(
+          await getJSON(gwURL(GW_TREND, { symbol: it.gw, provider: chartProvider(it) })), dec)],
+        ["daily", "日 K", 550000, async () => dailyFromGateway(
+          await getJSON(gwURL(GW_KLINE, { symbol: it.gw, interval: "1d", limit: 200, provider: chartProvider(it) })))],
       ];
       await Promise.all(charts.map(async ([key, label, interval, load]) => {
         if (!force && detail.chartAt[key] != null && now - detail.chartAt[key] < interval) return;
@@ -558,7 +467,7 @@
     const change = (rate, fontSize) => text(percent(rate), { fontSize, bold: true,
       color: rate > 0 ? UP : rate < 0 ? DOWN : "secondary" });
     const receipt = time => time != null ? `报价收到于 ${clockLabel(new Date(time))}` : "等待报价";
-    const rows = items.slice(0, 3).map(item => ({ code: item.token.split(".").pop(), ...widgetQuote(item) }));
+    const rows = items.slice(0, 3).map(item => ({ code: shortCode(item.token), ...widgetQuote(item) }));
     if (!rows.length) {
       const empty = () => column(5, [heading(), hint("请添加自选标的")]);
       return { small: empty(), medium: empty() };
@@ -615,7 +524,7 @@
           panel: {
             type: "Column",
             props: { padding: 14, gap: 8 },
-            children: [caption(message, "configuration", "warning"), caption("示例 105.AAPL,HK.00005,SH.601398,IDX.HSI")],
+            children: [caption(message, "configuration", "warning"), caption("示例 US.AAPL,HK.00005,SH.601398,IDX.HSI")],
           },
         };
       }
@@ -626,7 +535,7 @@
     },
 
     detail(it, alertPct, reload) {
-      const tokenLabel = it.token.split(".").pop() || "—";
+      const tokenLabel = shortCode(it.token) || "—";
       const { quote: q, trend = [], daily = [], error, chartErrors = {} } = it.detail ?? {};
       const navigation = {
         type: "Row", props: { gap: 8, alignItems: "center" }, children: [
@@ -745,9 +654,6 @@
       const amt = q.amount;
       if (vol) extra.push(cell("成交量", vol >= 1e8 ? num(vol / 1e8, 2) + "亿" : vol >= 1e4 ? num(vol / 1e4, 2) + "万" : String(Math.round(vol))));
       if (amt) extra.push(cell("成交额", amt >= 1e8 ? num(amt / 1e8, 2) + "亿" : num(amt / 1e4, 2) + "万"));
-      if (Number.isFinite(q.turnover) && q.turnover > 0) extra.push(cell("换手", num(q.turnover, 2) + "%"));
-      if (Number.isFinite(q.pe) && q.pe > 0) extra.push(cell("市盈率", num(q.pe, 1)));
-      if (Number.isFinite(q.pb) && q.pb > 0) extra.push(cell("市净率", num(q.pb, 2)));
       if (extra.length) children.push({ type: "Row", props: { gap: 14, padding: [0, 6, 4, 6] }, children: extra });
 
       // 日 K
@@ -803,7 +709,7 @@
       if (head && head.quote && Number.isFinite(head.quote.price)) {
         const rr = head.quote.changePct;
         const hit = !err && !head.miss && overThreshold(rr, alertPct);
-        const code = head.token.split(".").pop();
+        const code = shortCode(head.token);
         const disp = head.isIndex ? head.quote.name || code : code;
         tray = {
           title: disp + " " + quote(head.quote.price, head.quote.dec) + " " + percent(rr) + (hit ? " ‼" : ""),
@@ -835,7 +741,7 @@
         const it = rows[i];
         const q = it.quote;
         const name = q?.name || it.token;
-        const code = it.token.split(".").pop();
+        const code = shortCode(it.token);
         const has = Boolean(q && Number.isFinite(q.price));
         const rate = has && Number.isFinite(q.changePct) ? q.changePct : null;
         const hit = !err && !it.miss && overThreshold(rate, alertPct);
