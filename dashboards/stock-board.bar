@@ -1,11 +1,11 @@
-<bar protocol-version="0" id="stock-board" version="1.5.1" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
+<bar protocol-version="0" id="stock-board" version="1.6.0" widget="true" title="行情看板 (多市场)" icon="chart.bar.xaxis" refresh="15s" description="美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K">
   <permissions>
     <network origin="https://mdg.flyneko.com" />
   </permissions>
 
   <inputs>
     <input name="symbols" type="string" label="标的列表" default="US.AAPL,HK.00005,SH.601398" help="逗号分隔。支持 US.AAPL / AAPL.US / HK.00005 / SH.601398 / SZ.000001 / BJ.920819 / IDX.HSI，也可直接写 105.AAPL 或裸代码" />
-    <input name="alertPct" type="string" label="提醒阈值(%)" default="3" help="涨跌幅绝对值达到阈值时显示标记，填 0 关闭。" />
+    <input name="alertPct" type="string" label="提醒阈值(%)" default="3" help="涨跌幅绝对值达到阈值时显示 ‼；现价距三日最低价 ≤ 该阈值（含已跌破）时发系统通知。填 0 关闭。" />
     <input name="gateway" type="string" label="行情网关" default="https://mdg.flyneko.com" help="自建 market-data-gateway 地址。换域名时需同时改文件的 network 权限。" />
     <input name="provider" type="string" label="网关数据源(可选)" default="" help="sina / tencent / gelonghui，留空由网关自动路由。" />
   </inputs>
@@ -15,7 +15,9 @@
 
 一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。
 自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。
-列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「新低」；日 K 数据缓存 10 分钟。
+列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「▼新低」；日 K 数据缓存 10 分钟。
+
+「提醒阈值」两用：涨跌幅绝对值达到阈值时标 ‼；现价距三日低 ≤ 阈值（含已跌破）时发 macOS 系统通知，并在行内标 ⚠。同一标的每天只提醒一次，价格回到阈值 +0.5% 以上后重新武装。首次使用需允许 Metrix.Bar 的通知权限。
 
 标的写法：
   105.AAPL      直接给市场号（105/106/107=美股，116=港股，1=沪，0=深/北）
@@ -28,7 +30,7 @@
 网关地址在「行情网关」里配置，默认 https://mdg.flyneko.com。看板只允许访问文件 permissions 中声明的域名，换成其它网关地址时需要同步修改 stock-board.bar 的 network 权限。
 ]]></docs>
 
-  <script><![CDATA[
+  <script apis="notification localStorage"><![CDATA[
   // 中国市场习惯：涨红跌绿
   const UP = "#ef4444";
   const DOWN = "#10b981";
@@ -399,6 +401,78 @@
     };
   }
 
+  // ---------- 逼近三日低提醒 ----------
+  // 复用「提醒阈值」：现价距三日低 ≤ 阈值（含已跌破）时发系统通知。
+  // 每个标的每天只提醒一次；价格回到阈值 + 0.5% 以上后重新武装，
+  // 避免在阈值边缘反复横跳时刷屏。状态存 localStorage，重启后不重复。
+  const NEAR_STORE = "stock-board.near-low.v1";
+  const NEAR_REARM = 0.5;
+
+  function readNearState() {
+    try {
+      const raw = typeof localStorage !== "undefined" ? localStorage.getItem(NEAR_STORE) : null;
+      return raw ? JSON.parse(raw) : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function writeNearState(state) {
+    try {
+      if (typeof localStorage !== "undefined") localStorage.setItem(NEAR_STORE, JSON.stringify(state));
+    } catch (e) { /* 沙箱禁用 localStorage 时只是不持久化 */ }
+  }
+
+  function fireNotification(title, body, tag) {
+    try {
+      if (typeof Notification !== "function") return;
+      const note = new Notification(title, { body, tag });
+      note.onclick = () => { try { $metrix.panel?.open?.(); } catch (e) { /* ignore */ } };
+    } catch (e) {
+      $metrix.log("行情看板：系统通知发送失败", failure(e));
+    }
+  }
+
+  function nearGap(it) {
+    const q = it.quote || it.detail?.quote;
+    if (!q || !Number.isFinite(q.price)) return null;
+    const low = low3Label(it, q.dec);
+    if (!low || !(low.value > 0)) return null;
+    return { quote: q, low, gap: ((q.price - low.value) / low.value) * 100 };
+  }
+
+  function checkNearLow(current, alertPct) {
+    if (!(alertPct > 0)) return;
+    const state = readNearState();
+    const today = dateLabel(new Date());
+    let dirty = false;
+    for (let i = 0; i < current.length; i++) {
+      const it = current[i];
+      const info = nearGap(it);
+      if (!info) continue;
+      const key = it.gw || it.token;
+      const rec = state[key];
+      if (info.gap <= alertPct) {
+        if (rec && rec.date === today) continue;
+        state[key] = { date: today, gap: Number(info.gap.toFixed(2)) };
+        dirty = true;
+        const down = info.gap < 0;
+        fireNotification(
+          `${shortCode(it.token)} ${down ? "跌破" : "逼近"}三日低`,
+          `${info.quote.name} 现价 ${quote(info.quote.price, info.quote.dec)}（${percent(info.quote.changePct)}）` +
+          ` · 3日低 ${quote(info.low.value, info.quote.dec)} · ` +
+          (down ? "已跌破 " + Math.abs(info.gap).toFixed(2) + "%" : "距离 " + info.gap.toFixed(2) + "%"),
+          "near-low:" + key
+        );
+      } else if (rec && rec.date === today && info.gap > alertPct + NEAR_REARM) {
+        // 回到安全区，允许当天再次提醒
+        delete state[key];
+        dirty = true;
+      }
+    }
+    if (dirty) writeNearState(state);
+  }
+
   function loadDetail(it, force = false) {
     const detail = it.detail ??= { quote: null, trend: [], daily: [], quoteAt: null, chartAt: {}, chartErrors: {} };
     if (detail.pending) return detail.pending;
@@ -443,8 +517,6 @@
 
   // 网关没有批量接口，逐标的并发请求；单个失败不影响其它标的
   async function loadQuotes(current, force = false) {
-    // 三日低和报价并发取，命中缓存时立即返回
-    const lowTask = Promise.all(current.map(it => ensureLow3(it, force).catch(() => null)));
     const results = await Promise.all(current.map(async it => {
       try {
         return { it, quote: await resolveQuote(it) };
@@ -467,7 +539,6 @@
         $metrix.log("行情看板：报价获取失败", r.it.token, r.error);
       }
     }
-    await lowTask;
     if (!updated) throw new Error(results.map(r => r.error).filter(Boolean)[0] || "本次刷新未取得报价");
     return receivedAt;
   }
@@ -476,21 +547,35 @@
     sync(env);
     const current = items;
     if (!current.length) return;
-    if (current.length === 1) return loadDetail(current[0], env.reason === "manual");
-    if (pendingQuotes?.items === current) return pendingQuotes.task;
-    const task = loadQuotes(current, env.reason === "manual").then(time => {
-      if (items !== current) return;
-      lastQuote = time;
-      err = null;
-    }).catch(e => {
-      if (items !== current) return;
-      err = failure(e);
-      $metrix.log("行情看板：自选报价刷新失败", err);
-    }).finally(() => {
-      if (pendingQuotes?.items === current) pendingQuotes = null;
-    });
-    pendingQuotes = { items: current, task };
-    await Promise.all([task, selected && loadDetail(selected, env.reason === "manual")]);
+
+    const manual = env.reason === "manual";
+    const raw = Number(env.inputs.alertPct ?? "3");
+    const alertPct = Number.isFinite(raw) ? Math.abs(raw) : 3;
+    // 三日低与报价并发取，命中缓存时立即返回；通知要等两者都就绪再判断
+    const lowTask = Promise.all(current.map(it => ensureLow3(it, manual).catch(() => null)));
+
+    if (current.length === 1) {
+      await loadDetail(current[0], manual);
+    } else if (pendingQuotes?.items === current) {
+      await pendingQuotes.task;
+    } else {
+      const task = loadQuotes(current, manual).then(time => {
+        if (items !== current) return;
+        lastQuote = time;
+        err = null;
+      }).catch(e => {
+        if (items !== current) return;
+        err = failure(e);
+        $metrix.log("行情看板：自选报价刷新失败", err);
+      }).finally(() => {
+        if (pendingQuotes?.items === current) pendingQuotes = null;
+      });
+      pendingQuotes = { items: current, task };
+      await Promise.all([task, selected && loadDetail(selected, manual)]);
+    }
+
+    await lowTask;
+    if (items === current) checkNearLow(current, alertPct);
   }
 
   const caption = (text, key, color = "textMuted") => ({
@@ -814,8 +899,12 @@
         const hit = !err && !it.miss && overThreshold(rate, alertPct);
         const status = has && (err || it.miss) ? "上次报价" : it.miss ? "暂无报价" : "";
         const low = low3Label(it, has ? q.dec : 2);
-        // 副标题：市场+代码 · 报价状态 · 3日低（跌破前两日最低时标「新低」）
-        const subline = [(it.label ? it.label + " " : "") + code, status, low ? low.text + (low.newLow ? " ▼新低" : "") : null]
+        // 现价距三日低 ≤ 提醒阈值时加 ⚠（与系统通知同一条件）
+        const gap = has && low ? ((q.price - low.value) / low.value) * 100 : null;
+        const near = gap != null && alertPct > 0 && gap <= alertPct;
+        // 副标题：市场+代码 · 报价状态 · 3日低（跌破前两日最低标「▼新低」，逼近阈值标「⚠」）
+        const subline = [(it.label ? it.label + " " : "") + code, status,
+          low ? low.text + (low.newLow ? " ▼新低" : near ? " ⚠" : "") : null]
           .filter(Boolean).join(" · ");
 
         listRows.push({

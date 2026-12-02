@@ -41,7 +41,7 @@
       "id": "stock-board",
       "name": "行情看板 (多市场)",
       "protocol_version": "0",
-      "version": "1.5.1",
+      "version": "1.6.0",
       "category": "other",
       "placements": [
         "menubar"
@@ -50,9 +50,9 @@
       "window_style": "standard",
       "description": "美股 / 港股 / A股 自选行情，全部走自建行情网关，点击查看分时和日 K",
       "icon": "chart.bar.xaxis",
-      "docs": "查看美股、港股和 A 股的自选报价、分时走势和日 K。行情全部来自自建 market-data-gateway。\n\n一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。\n自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。\n列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「新低」；日 K 数据缓存 10 分钟。\n\n标的写法：\n  105.AAPL      直接给市场号（105/106/107=美股，116=港股，1=沪，0=深/北）\n  US.AAPL       AAPL.US 同样可用，代码本身带点的写 US.BRK.B 或 BRK.B.US\n  HK.00005      港股\n  SH.601398     沪市（SZ / BJ 同理）\n  IDX.HSI       指数，可用：SH SZ CYB HS300 KC50 HSI HSTECH DJIA NDX SPX IXIC\n  601398        裸代码按位数与前缀自动判断市场\n\n网关地址在「行情网关」里配置，默认 https://mdg.flyneko.com。看板只允许访问文件 permissions 中声明的域名，换成其它网关地址时需要同步修改 stock-board.bar 的 network 权限。",
+      "docs": "查看美股、港股和 A 股的自选报价、分时走势和日 K。行情全部来自自建 market-data-gateway。\n\n一个标的时直接显示详情。多个标的按涨跌幅排序，点击任意标的查看分时和日 K，菜单栏跟随配置里的第一个标的。\n自选报价逐个标的并发刷新，分时和日 K 按需加载。刷新时间指本机最后收到报价的时间，详情中的行情时间以数据源为准。\n列表每行显示最近三个交易日的最低价「3日低」，当日最低跌破前两日最低时标「▼新低」；日 K 数据缓存 10 分钟。\n\n「提醒阈值」两用：涨跌幅绝对值达到阈值时标 ‼；现价距三日低 ≤ 阈值（含已跌破）时发 macOS 系统通知，并在行内标 ⚠。同一标的每天只提醒一次，价格回到阈值 +0.5% 以上后重新武装。首次使用需允许 Metrix.Bar 的通知权限。\n\n标的写法：\n  105.AAPL      直接给市场号（105/106/107=美股，116=港股，1=沪，0=深/北）\n  US.AAPL       AAPL.US 同样可用，代码本身带点的写 US.BRK.B 或 BRK.B.US\n  HK.00005      港股\n  SH.601398     沪市（SZ / BJ 同理）\n  IDX.HSI       指数，可用：SH SZ CYB HS300 KC50 HSI HSTECH DJIA NDX SPX IXIC\n  601398        裸代码按位数与前缀自动判断市场\n\n网关地址在「行情网关」里配置，默认 https://mdg.flyneko.com。看板只允许访问文件 permissions 中声明的域名，换成其它网关地址时需要同步修改 stock-board.bar 的 network 权限。",
       "file": "dashboards/stock-board.bar",
-      "sha256": "53c7157e3ba22072978b7f4ec394e86e3ca97c458aa158aa0fc089a0066e9d83",
+      "sha256": "f86c3a8900119603c08006dae14484c519df896a72468b4d13c9c8bdef6ce874",
       "widget": true
     }
   ]
